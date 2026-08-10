@@ -21,6 +21,8 @@ POSTGRES_PASSWORD=long-random-password
 JWT_SECRET=another-long-random-secret
 API_PORT=8000
 INVITE_TOKEN_HOURS=168
+ACCESS_TOKEN_MINUTES=43200
+REFRESH_TOKEN_DAYS=180
 ```
 
 Запустите:

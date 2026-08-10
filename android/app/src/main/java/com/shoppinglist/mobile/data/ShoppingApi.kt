@@ -15,6 +15,9 @@ interface ShoppingApi {
     @POST("auth/login")
     suspend fun login(@Body request: AuthRequest): TokenResponse
 
+    @POST("auth/refresh")
+    suspend fun refresh(@Body request: RefreshTokenRequest): TokenResponse
+
     @GET("health/live")
     suspend fun healthLive(): HealthStatusDto
 

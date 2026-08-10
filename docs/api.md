@@ -1,6 +1,6 @@
 # API сервера
 
-Актуально для версии `v1.5.3`.
+Актуально для версии `v1.5.4`.
 
 Базовый адрес: `https://your-domain.example`
 
@@ -8,6 +8,7 @@
 
 - `POST /auth/register` - зарегистрировать пользователя.
 - `POST /auth/login` - войти в аккаунт.
+- `POST /auth/refresh` - получить новую пару токенов без повторного ввода пароля.
 
 Обычная регистрация доступна только после завершения мастера `/setup` и только если администратор разрешил регистрацию.
 
@@ -27,9 +28,22 @@
 ```json
 {
   "access_token": "...",
+  "refresh_token": "...",
   "token_type": "bearer"
 }
 ```
+
+`access_token` действует 30 дней по умолчанию. Android хранит оба токена в защищённом хранилище и при ответе `401` один раз обновляет сессию через `/auth/refresh`, затем повторяет исходный запрос. Активная сессия может продлеваться без ограничения, пока refresh-токен регулярно обновляется. Один refresh-токен действует 180 дней по умолчанию.
+
+Тело запроса `/auth/refresh`:
+
+```json
+{
+  "refresh_token": "..."
+}
+```
+
+Старые access-токены без признака типа продолжают приниматься до окончания собственного срока. Refresh-токен нельзя использовать в заголовке `Authorization` вместо access-токена.
 
 ## Синхронизация
 
@@ -47,8 +61,8 @@ Authorization: Bearer <token>
 
 ```text
 X-Client-App: shopping-list-android
-X-Client-Version: 1.5.3
-X-Client-Version-Code: 34
+X-Client-Version: 1.5.4
+X-Client-Version-Code: 37
 X-Client-Platform: android
 X-Client-Os-Version: 14
 ```
@@ -125,7 +139,7 @@ Android-экран диагностики использует `/health/live`, `
 ```json
 {
   "status": "ok",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "timestamp": "2026-06-13T12:00:00"
 }
 ```

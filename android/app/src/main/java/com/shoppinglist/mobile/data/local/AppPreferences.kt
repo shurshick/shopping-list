@@ -27,13 +27,13 @@ class AppPreferences(context: Context, private val gson: Gson) {
         }
 
     fun loadServerSettings(): ServerSettings {
-        val savedCustomUrl = customServerUrl.ifBlank {
-            serverUrl.takeIf { it.isNotBlank() && it != TEST_SERVER_URL }.orEmpty()
-        }
-        return ServerSettings(
+        val savedCustomUrl = migrateSavedCustomServerUrl(useTestServer, customServerUrl, serverUrl)
+        val settings = ServerSettings(
             useTestServer = useTestServer,
             customServerUrl = savedCustomUrl
         )
+        saveServerSettings(settings)
+        return settings
     }
 
     fun saveServerSettings(settings: ServerSettings) {

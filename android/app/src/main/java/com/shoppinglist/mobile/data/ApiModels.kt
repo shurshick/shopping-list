@@ -1,7 +1,12 @@
 package com.shoppinglist.mobile.data
 
 data class AuthRequest(val email: String, val password: String)
-data class TokenResponse(val access_token: String, val token_type: String)
+data class RefreshTokenRequest(val refresh_token: String)
+data class TokenResponse(
+    val access_token: String,
+    val refresh_token: String? = null,
+    val token_type: String
+)
 data class HealthStatusDto(
     val status: String = "",
     val version: String? = null,

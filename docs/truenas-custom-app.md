@@ -25,6 +25,8 @@ http://truenas-ip:8000/setup
 - порт `8000`;
 - переменные окружения сервера;
 - срок действия ссылок-приглашений `INVITE_TOKEN_HOURS: 168`;
+- срок access-токена `ACCESS_TOKEN_MINUTES: 43200`;
+- срок refresh-токена `REFRESH_TOKEN_DAYS: 180`;
 - volume для базы данных;
 - готовый образ API `ghcr.io/shurshick/shopping-list-api:latest` из GitHub Container Registry.
 

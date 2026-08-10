@@ -1,3 +1,7 @@
+from datetime import datetime, timedelta, timezone
+
+from jose import jwt
+
 from .conftest import login, register_user, setup_admin
 
 
@@ -66,6 +70,82 @@ def test_wrong_password_returns_401(client):
     response = client.post("/auth/login", json={"email": "admin@example.com", "password": "wrongpass"})
 
     assert response.status_code == 401
+
+
+def test_login_issues_refresh_token_and_refreshes_session(client):
+    setup_admin(client)
+    login_response = client.post(
+        "/auth/login",
+        json={"email": "admin@example.com", "password": "adminpass123"},
+    )
+    tokens = login_response.json()
+
+    refresh_response = client.post(
+        "/auth/refresh",
+        json={"refresh_token": tokens["refresh_token"]},
+    )
+
+    assert login_response.status_code == 200
+    assert tokens["refresh_token"]
+    assert refresh_response.status_code == 200
+    assert refresh_response.json()["access_token"] != tokens["access_token"]
+    assert refresh_response.json()["refresh_token"] != tokens["refresh_token"]
+    assert client.get("/sync", headers=auth(refresh_response.json()["access_token"])).status_code == 200
+
+
+def test_refresh_token_cannot_be_used_as_access_token(client):
+    setup_admin(client)
+    response = client.post(
+        "/auth/login",
+        json={"email": "admin@example.com", "password": "adminpass123"},
+    )
+
+    sync_response = client.get("/sync", headers=auth(response.json()["refresh_token"]))
+
+    assert sync_response.status_code == 401
+
+
+def test_access_token_cannot_be_used_to_refresh_session(client):
+    token = setup_admin(client)
+
+    response = client.post("/auth/refresh", json={"refresh_token": token})
+
+    assert response.status_code == 401
+
+
+def test_disabled_user_cannot_refresh_session(client):
+    admin_token = setup_admin(client)
+    registration = client.post(
+        "/auth/register",
+        json={"email": "disabled-refresh@example.com", "password": "userpass123"},
+    )
+    users = client.get("/admin/users", headers=auth(admin_token)).json()["users"]
+    user_id = next(user["id"] for user in users if user["email"] == "disabled-refresh@example.com")
+    client.post(f"/admin/users/{user_id}/disable", headers=auth(admin_token))
+
+    response = client.post(
+        "/auth/refresh",
+        json={"refresh_token": registration.json()["refresh_token"]},
+    )
+
+    assert response.status_code == 403
+
+
+def test_legacy_access_token_without_type_remains_valid(client):
+    token = setup_admin(client)
+    user_id = jwt.decode(token, "test-secret-for-pytest", algorithms=["HS256"])["sub"]
+    legacy_token = jwt.encode(
+        {
+            "sub": user_id,
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+        },
+        "test-secret-for-pytest",
+        algorithm="HS256",
+    )
+
+    response = client.get("/sync", headers=auth(legacy_token))
+
+    assert response.status_code == 200
 
 
 def test_login_rate_limit_returns_429(client):

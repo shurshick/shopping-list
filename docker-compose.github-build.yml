@@ -25,6 +25,8 @@ services:
       DATABASE_URL: postgresql+psycopg://shopping:${POSTGRES_PASSWORD}@postgres:5432/shopping
       JWT_SECRET: ${JWT_SECRET}
       INVITE_TOKEN_HOURS: ${INVITE_TOKEN_HOURS:-168}
+      ACCESS_TOKEN_MINUTES: ${ACCESS_TOKEN_MINUTES:-43200}
+      REFRESH_TOKEN_DAYS: ${REFRESH_TOKEN_DAYS:-180}
     ports:
       - "${API_PORT:-8000}:8000"
 

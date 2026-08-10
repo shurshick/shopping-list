@@ -1,6 +1,6 @@
 # Архитектура проекта
 
-Документ актуален для `v1.5.3`.
+Документ актуален для `v1.5.4`.
 
 ## Общая схема
 
@@ -21,7 +21,7 @@
 - `MainActivity.kt` отвечает за Compose UI и навигацию между экранами.
 - `ShoppingViewModel.kt` хранит состояние экрана и вызывает API/storage-слои.
 - `data/ApiClient.kt`, `data/ShoppingApi.kt`, `data/ApiModels.kt` отвечают за HTTP API.
-- `data/local/TokenStorage.kt` хранит токен в `EncryptedSharedPreferences`, переносит старый токен из обычных preferences и очищает токен при выходе.
+- `data/local/TokenStorage.kt` хранит access/refresh-токены в `EncryptedSharedPreferences`, переносит старый access-токен из обычных preferences и очищает сессию при выходе.
 - `data/local/AppPreferences.kt` хранит настройки сервера, тему, выбранный список, основной список, кеш списков и временные ID.
 - `data/local/OfflineQueueStorage.kt` хранит JSON offline-очереди.
 - `data/local/ProductCatalogStorage.kt` хранит справочник товаров.
@@ -69,8 +69,9 @@ Android хранит `defaultListId` локально в `AppPreferences`. Пр�
 
 ## Security Model
 
-- Авторизация мобильного API выполняется через Bearer JWT.
-- Android хранит токен в `EncryptedSharedPreferences`.
+- Авторизация мобильного API выполняется через короткоживущий Bearer access JWT и отдельный refresh JWT.
+- Android хранит оба токена в `EncryptedSharedPreferences`, автоматически обновляет сессию после `401` и повторяет исходный запрос один раз.
+- Старые JWT без поля `type` принимаются как access-токены до окончания их срока действия.
 - Release APK не подключает сетевой logging interceptor.
 - `/auth/login`, `/auth/register` и `/setup` защищены базовым in-memory rate limit.
 - `/setup` защищен CSRF-токеном и проверкой `Origin`/`Referer`.

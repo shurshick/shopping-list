@@ -50,13 +50,41 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 def create_access_token(user_id: int) -> str:
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_minutes)
-    payload = {"sub": str(user_id), "exp": expires_at}
+    payload = {
+        "sub": str(user_id),
+        "exp": expires_at,
+        "type": "access",
+        "jti": secrets.token_urlsafe(12),
+    }
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def create_refresh_token(user_id: int) -> str:
+    expires_at = datetime.now(timezone.utc) + timedelta(days=settings.refresh_token_days)
+    payload = {
+        "sub": str(user_id),
+        "exp": expires_at,
+        "type": "refresh",
+        "jti": secrets.token_urlsafe(18),
+    }
+    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def decode_refresh_token(token: str) -> int:
+    try:
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+        if payload.get("type") != "refresh":
+            raise JWTError("Unexpected token type")
+        return int(payload["sub"])
+    except (JWTError, KeyError, ValueError):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Недействительный токен обновления")
 
 
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+        if payload.get("type") not in (None, "access"):
+            raise JWTError("Unexpected token type")
         user_id = int(payload["sub"])
     except (JWTError, KeyError, ValueError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Недействительный токен входа")

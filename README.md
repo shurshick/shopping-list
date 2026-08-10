@@ -56,7 +56,9 @@ Android-приложение и сервер синхронизации для �
 - окно "О приложении" с версией, ссылкой на проект и проверкой обновлений;
 - проверка обновлений Android-приложения через GitHub Releases при запуске: если доступна новая APK-версия, её можно скачать и сразу передать в установщик Android;
 - отображение в админке версии Android-приложения, которую пользователь использовал при последней синхронизации;
-- защищенное хранение токена входа в Android через EncryptedSharedPreferences;
+- защищенное хранение access/refresh-токенов в Android через EncryptedSharedPreferences;
+- автоматическое продление активной сессии без очистки данных и повторного ввода пароля;
+- корректный возврат на экран входа при окончательном истечении сессии с сохранением кеша и офлайн-очереди;
 - синхронизация при запуске приложения и после действий пользователя;
 - веб-мастер настройки сервера по адресу `/setup`;
 - CSRF-защита веб-мастера `/setup` и базовое ограничение частоты входа, регистрации и настройки;
@@ -114,6 +116,8 @@ POSTGRES_PASSWORD=long-random-postgres-password
 JWT_SECRET=long-random-jwt-secret
 API_PORT=8000
 INVITE_TOKEN_HOURS=168
+ACCESS_TOKEN_MINUTES=43200
+REFRESH_TOKEN_DAYS=180
 ```
 
 Запустите:
@@ -140,6 +144,8 @@ JWT_SECRET=long-random-jwt-secret
 API_PORT=8000
 APP_VERSION=latest
 INVITE_TOKEN_HOURS=168
+ACCESS_TOKEN_MINUTES=43200
+REFRESH_TOKEN_DAYS=180
 ```
 
 Запустите:
@@ -173,6 +179,8 @@ POSTGRES_PASSWORD=long-random-postgres-password
 JWT_SECRET=long-random-jwt-secret
 API_PORT=8000
 INVITE_TOKEN_HOURS=168
+ACCESS_TOKEN_MINUTES=43200
+REFRESH_TOKEN_DAYS=180
 ```
 
 Запустите:

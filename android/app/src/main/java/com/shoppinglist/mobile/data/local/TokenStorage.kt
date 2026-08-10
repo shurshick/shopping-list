@@ -5,11 +5,18 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
-class TokenStorage(context: Context) {
+interface SessionTokenStore {
+    fun loadToken(): String?
+    fun loadRefreshToken(): String?
+    fun saveTokens(accessToken: String, refreshToken: String?)
+    fun clearToken()
+}
+
+class TokenStorage(context: Context) : SessionTokenStore {
     private val legacyPreferences = context.getSharedPreferences("shopping-list", Context.MODE_PRIVATE)
     private val securePreferences = createSecurePreferences(context)
 
-    fun loadToken(): String? {
+    override fun loadToken(): String? {
         val encryptedToken = securePreferences.getString("token", null)
         val legacyToken = legacyPreferences.getString("token", null)
         if (!legacyToken.isNullOrBlank()) {
@@ -22,13 +29,23 @@ class TokenStorage(context: Context) {
         return encryptedToken
     }
 
-    fun saveToken(token: String) {
-        securePreferences.edit().putString("token", token).apply()
+    override fun loadRefreshToken(): String? {
+        return securePreferences.getString("refreshToken", null)
+    }
+
+    override fun saveTokens(accessToken: String, refreshToken: String?) {
+        val editor = securePreferences.edit().putString("token", accessToken)
+        if (refreshToken.isNullOrBlank()) {
+            editor.remove("refreshToken")
+        } else {
+            editor.putString("refreshToken", refreshToken)
+        }
+        editor.apply()
         legacyPreferences.edit().remove("token").apply()
     }
 
-    fun clearToken() {
-        securePreferences.edit().remove("token").apply()
+    override fun clearToken() {
+        securePreferences.edit().remove("token").remove("refreshToken").apply()
         legacyPreferences.edit().remove("token").apply()
     }
 

@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import retrofit2.HttpException
 import java.util.UUID
 
 data class ShoppingUiState(
@@ -210,7 +211,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             } else {
                 api.login(AuthRequest(current.email, current.password))
             }
-            tokenStorage.saveToken(response.access_token)
+            tokenStorage.saveTokens(response.access_token, response.refresh_token)
             saveServerSettings(current.useTestServer, current.customServerUrl, current.serverUrl)
             _state.value = current.copy(token = response.access_token, password = "", message = null)
             sync()
@@ -254,6 +255,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             appPreferences.lastSuccessfulSync = syncedAt
             appPreferences.lastSyncError = null
             _state.value = _state.value.copy(
+                token = tokenStorage.loadToken() ?: token,
                 lists = response.lists,
                 selectedListId = nextSelected,
                 defaultListId = nextDefault,
@@ -833,7 +835,11 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             }
         } catch (error: Exception) {
             offline()
-            _state.value = _state.value.copy(isOffline = true)
+            if (isAuthenticationFailure(error)) {
+                expireSession()
+            } else {
+                _state.value = _state.value.copy(isOffline = true)
+            }
         } finally {
             _state.value = _state.value.copy(isLoading = false, pendingOperationCount = pendingOperations.size)
         }
@@ -853,8 +859,12 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         try {
             block()
         } catch (error: Exception) {
-            onFailure?.invoke(error)
-            _state.value = _state.value.copy(message = userFriendlyError(error), isOffline = true)
+            if (isAuthenticationFailure(error)) {
+                expireSession()
+            } else {
+                onFailure?.invoke(error)
+                _state.value = _state.value.copy(message = userFriendlyError(error), isOffline = true)
+            }
         } finally {
             _state.value = _state.value.copy(isLoading = false, pendingOperationCount = pendingOperations.size)
         }
@@ -880,6 +890,25 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             error.message == "Укажите адрес сервера" -> "Укажите адрес сервера"
             error.message?.contains("Expected URL scheme", ignoreCase = true) == true -> "Проверьте адрес сервера"
             else -> error.message ?: "Ошибка"
+        }
+    }
+
+    private fun isAuthenticationFailure(error: Throwable): Boolean {
+        return _state.value.token != null && error is HttpException && error.code() in setOf(401, 403)
+    }
+
+    private fun expireSession() {
+        val message = "Срок входа истёк. Войдите снова — данные и очередь изменений сохранены."
+        tokenStorage.clearToken()
+        appPreferences.lastSyncError = message
+        update {
+            copy(
+                token = null,
+                password = "",
+                isOffline = false,
+                lastSyncError = message,
+                message = message
+            )
         }
     }
 
@@ -1091,7 +1120,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun api() = ApiClient.create(_state.value.serverUrl)
+    private fun api() = ApiClient.create(_state.value.serverUrl, tokenStorage)
 
     private fun localTimestamp(): String = java.time.Instant.now().toString()
 

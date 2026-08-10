@@ -23,11 +23,19 @@ from ..schemas import (
     ListUpdate,
     MembersResponse,
     PublicServerConfig,
+    RefreshTokenRequest,
     ShareRequest,
     SyncResponse,
     TokenResponse,
 )
-from ..security import create_access_token, get_current_user, hash_password, verify_password
+from ..security import (
+    create_access_token,
+    create_refresh_token,
+    decode_refresh_token,
+    get_current_user,
+    hash_password,
+    verify_password,
+)
 from ..services.diagnostics_service import record_event
 from ..services.idempotency_service import remember_client_operation, replay_client_operation
 from ..services.migration_service import current_revision
@@ -35,7 +43,7 @@ from ..setup import get_server_settings
 from ..time_utils import utc_now
 
 
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.5.4"
 
 router = APIRouter()
 
@@ -50,6 +58,13 @@ def parse_client_version_code(value: str | None) -> int | None:
     if value is None or not value.strip().isdigit():
         return None
     return int(value.strip()[:10])
+
+
+def issue_token_pair(user_id: int) -> TokenResponse:
+    return TokenResponse(
+        access_token=create_access_token(user_id),
+        refresh_token=create_refresh_token(user_id),
+    )
 
 
 def update_user_client_info(
@@ -987,7 +1002,7 @@ def register(payload: AuthRequest, request: Request, db: Session = Depends(get_d
     db.add(user)
     db.commit()
     db.refresh(user)
-    return TokenResponse(access_token=create_access_token(user.id))
+    return issue_token_pair(user.id)
 
 
 @router.post("/auth/login", response_model=TokenResponse)
@@ -1002,7 +1017,19 @@ def login(payload: AuthRequest, request: Request, db: Session = Depends(get_db))
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Учетная запись отключена")
     user.last_login_at = utc_now()
     db.commit()
-    return TokenResponse(access_token=create_access_token(user.id))
+    return issue_token_pair(user.id)
+
+
+@router.post("/auth/refresh", response_model=TokenResponse)
+def refresh_session(payload: RefreshTokenRequest, request: Request, db: Session = Depends(get_db)):
+    user_id = decode_refresh_token(payload.refresh_token)
+    check_rate_limit(request, "refresh", str(user_id), limit=30, window_seconds=60)
+    user = db.scalar(select(User).where(User.id == user_id))
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Недействительный токен обновления")
+    if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Учетная запись отключена")
+    return issue_token_pair(user.id)
 
 
 @router.get("/sync", response_model=SyncResponse)

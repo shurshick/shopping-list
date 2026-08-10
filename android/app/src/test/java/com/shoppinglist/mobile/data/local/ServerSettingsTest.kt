@@ -72,4 +72,35 @@ class ServerSettingsTest {
         assertEquals("my.example.com", normalizeCustomServerInput(" my.example.com/ "))
         assertEquals("h", normalizeCustomServerInput("h"))
     }
+
+    @Test
+    fun repeatedSchemesAndInvisibleWhitespaceAreRepaired() {
+        assertEquals(
+            "https://my.example.com",
+            normalizeCustomServerInput("  https://https://my.example.com/\u200B ")
+        )
+        assertEquals("http://192.168.1.10:8000", normalizeServerUrl("HTTP://192.168.1.10:8000/"))
+    }
+
+    @Test
+    fun legacyManualTestAddressIsNotDiscarded() {
+        val migrated = migrateSavedCustomServerUrl(
+            useTestServer = false,
+            customServerUrl = "",
+            legacyServerUrl = TEST_SERVER_URL
+        )
+
+        assertEquals(TEST_SERVER_URL, migrated)
+    }
+
+    @Test
+    fun testModeDoesNotOverwriteEmptyCustomAddressWithLegacyEffectiveUrl() {
+        val migrated = migrateSavedCustomServerUrl(
+            useTestServer = true,
+            customServerUrl = "",
+            legacyServerUrl = TEST_SERVER_URL
+        )
+
+        assertEquals("", migrated)
+    }
 }
