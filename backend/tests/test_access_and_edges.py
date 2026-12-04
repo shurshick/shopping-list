@@ -7,6 +7,39 @@ from .conftest import register_user, setup_admin
 from .test_security import auth
 
 
+def test_shared_list_owner_can_sync_after_member_deletes_item(client):
+    owner = auth(setup_admin(client))
+    member = auth(register_user(client, "member@example.com"))
+    list_id = client.post("/lists", json={"name": "Shared"}, headers=owner).json()["id"]
+    for _ in range(2):
+        assert client.post(f"/lists/{list_id}/share", json={"email": "member@example.com"}, headers=owner).status_code == 200
+    item = client.post(f"/lists/{list_id}/items", json={"name": "Milk"}, headers=owner).json()
+    item_path = f"/items/{item['id']}"
+    assert client.delete(item_path, headers=member).status_code == 200
+    assert client.patch(item_path, json={"quantity": "2"}, headers=owner).status_code == 404
+    synced = client.get("/sync", headers=owner).json()["lists"]
+    assert [(row["id"], row["items"]) for row in synced] == [(list_id, [])]
+
+
+def test_null_item_patch_leaves_required_fields_intact(client):
+    owner = auth(setup_admin(client))
+    list_id = client.post("/lists", json={"name": "Shared"}, headers=owner).json()["id"]
+    item = client.post(f"/lists/{list_id}/items", json={"name": "Milk", "quantity": "1"}, headers=owner).json()
+    response = client.patch(
+        f"/items/{item['id']}", json={"name": None, "quantity": None, "is_checked": True}, headers=owner
+    )
+    assert response.status_code == 200
+    assert response.json()["name"] == "Milk"
+    assert response.json()["quantity"] == "1"
+    assert response.json()["is_checked"] is True
+
+
+def test_invalid_client_versions_do_not_break_sync(client):
+    owner = auth(setup_admin(client))
+    for version in ("9999999999", "2" * 100, "-1"):
+        assert client.get("/sync", headers={**owner, "X-Client-Version-Code": version}).status_code == 200
+
+
 def test_repeated_setup_does_not_create_second_admin(client):
     admin_token = setup_admin(client)
     page = client.get("/setup")

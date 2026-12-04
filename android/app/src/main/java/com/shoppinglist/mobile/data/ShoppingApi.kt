@@ -35,7 +35,7 @@ interface ShoppingApi {
         @Header("Authorization") authorization: String,
         @Header("X-Client-Operation-Id") clientOperationId: String? = null,
         @Body request: ListCreate
-    )
+    ): CreatedListDto
 
     @PATCH("lists/{listId}")
     suspend fun updateList(

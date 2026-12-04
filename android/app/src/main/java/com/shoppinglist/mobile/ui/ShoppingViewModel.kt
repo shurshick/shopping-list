@@ -2,6 +2,7 @@ package com.shoppinglist.mobile.ui
 
 import android.app.Application
 import android.os.Build
+import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.shoppinglist.mobile.BuildConfig
@@ -10,6 +11,7 @@ import com.google.gson.reflect.TypeToken
 import com.shoppinglist.mobile.data.ApiClient
 import com.shoppinglist.mobile.data.ActivityLogDto
 import com.shoppinglist.mobile.data.AuthRequest
+import com.shoppinglist.mobile.data.isDisabledAccount
 import com.shoppinglist.mobile.data.ItemCreate
 import com.shoppinglist.mobile.data.ItemUpdate
 import com.shoppinglist.mobile.data.ListCreate
@@ -28,12 +30,17 @@ import com.shoppinglist.mobile.data.repository.DiagnosticsRepository
 import com.shoppinglist.mobile.domain.model.DiagnosticsCheckResult
 import com.shoppinglist.mobile.domain.model.DiagnosticsInfo
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import retrofit2.HttpException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.IOException
 import java.util.UUID
 
 data class ShoppingUiState(
@@ -70,7 +77,8 @@ data class SyncConflict(
     val clientOperationId: String,
     val itemName: String,
     val localDescription: String,
-    val serverDescription: String
+    val serverDescription: String,
+    val canSendLocal: Boolean = true
 )
 
 internal fun ShoppingUiState.clearedForServerChange(): ShoppingUiState {
@@ -97,7 +105,7 @@ internal fun ShoppingUiState.clearedForServerChange(): ShoppingUiState {
     )
 }
 
-private data class PendingOperation(
+internal data class PendingOperation(
     val type: String,
     val clientOperationId: String? = null,
     val listId: Int? = null,
@@ -113,6 +121,59 @@ private data class DeletedItemSnapshot(
     val listId: Int,
     val item: ShoppingItemDto
 )
+
+private fun cachedSessionKey(serverUrl: String, token: String): String? {
+    val userId = runCatching {
+        val payload = Base64.decode(token.split('.')[1], Base64.URL_SAFE)
+        Gson().fromJson(payload.decodeToString(), Map::class.java)["sub"] as? String
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    val url = serverUrl.toHttpUrlOrNull() ?: return null
+    return "${url.toString().trimEnd('/')}|$userId"
+}
+
+internal fun isRetryableSyncError(error: Throwable): Boolean {
+    return error is IOException || (error is HttpException &&
+        (error.code() in setOf(408, 425, 429) || error.code() in 500..599))
+}
+
+internal fun isRejectedQueueOperation(error: Throwable): Boolean {
+    return error is IllegalArgumentException || (error is HttpException && error.code() in setOf(400, 404, 409, 410, 422))
+}
+
+internal suspend fun replayQueue(
+    operations: List<PendingOperation>,
+    isPending: (PendingOperation) -> Boolean,
+    findConflict: (PendingOperation) -> SyncConflict?,
+    send: suspend (PendingOperation) -> Unit,
+    rejected: (PendingOperation, Exception) -> SyncConflict,
+    acknowledge: (PendingOperation) -> Unit
+): List<SyncConflict> {
+    val conflicts = mutableListOf<SyncConflict>()
+    val blockedLists = mutableSetOf<Int>()
+    val updatedItems = mutableSetOf<Int>()
+    for (operation in operations) {
+        if (!isPending(operation) || operation.listId in blockedLists) continue
+        val conflict = if (operation.itemId in updatedItems) null else findConflict(operation)
+        if (conflict != null) {
+            conflicts += conflict
+            operation.listId?.let { blockedLists += it }
+            continue
+        }
+        try {
+            send(operation)
+        } catch (error: Exception) {
+            if (!isRejectedQueueOperation(error)) throw error
+            if (!(operation.type == "delete_item" && error is HttpException && error.code() == 404)) {
+                conflicts += rejected(operation, error)
+                operation.listId?.let { blockedLists += it }
+                continue
+            }
+        }
+        operation.itemId?.let { updatedItems += it }
+        acknowledge(operation)
+    }
+    return conflicts
+}
 
 class ShoppingViewModel(application: Application) : AndroidViewModel(application) {
     private val gson = Gson()
@@ -145,6 +206,8 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         "Кофе"
     )
     private var pendingOperations = loadPendingOperations()
+    private val syncMutex = Mutex()
+    private var localListsRevision = 0L
     private var lastDeletedItem: DeletedItemSnapshot? = null
     private var undoDeleteJob: Job? = null
     private var shouldPreferDefaultList = true
@@ -171,6 +234,9 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     val state: StateFlow<ShoppingUiState> = _state.asStateFlow()
 
     init {
+        if (appPreferences.cachedSessionKey == null) {
+            initialToken?.let { appPreferences.cachedSessionKey = cachedSessionKey(initialServerSettings.effectiveServerUrl, it) }
+        }
         if (_state.value.token != null) {
             sync()
         }
@@ -203,6 +269,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     fun setPassword(value: String) = update { copy(password = value) }
 
     fun login(register: Boolean = false) = viewModelScope.launch {
+        if (_state.value.isLoading || _state.value.token != null) return@launch
         runRequest {
             val current = _state.value
             val api = api()
@@ -211,16 +278,35 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             } else {
                 api.login(AuthRequest(current.email, current.password))
             }
-            tokenStorage.saveTokens(response.access_token, response.refresh_token)
+            val key = cachedSessionKey(current.serverUrl, response.access_token)
+            if (key == null || key != appPreferences.cachedSessionKey) {
+                clearCachedAccount()
+                update { clearedForServerChange().copy(pendingInviteToken = current.pendingInviteToken) }
+            }
+            appPreferences.cachedSessionKey = key
+            tokenStorage.replaceSession(response.access_token, response.refresh_token)
             saveServerSettings(current.useTestServer, current.customServerUrl, current.serverUrl)
-            _state.value = current.copy(token = response.access_token, password = "", message = null)
+            update { copy(token = response.access_token, password = "", message = null, isOffline = false) }
             sync()
             _state.value.pendingInviteToken?.let { acceptInvite(it) }
         }
     }
 
-    fun sync() = viewModelScope.launch {
-        val token = _state.value.token ?: return@launch
+    fun sync() { requestSync() }
+
+    private fun requestSync(
+        reportedError: String? = null,
+        selectCreatedList: Int? = null
+    ) = viewModelScope.launch {
+        val session = tokenStorage.sessionVersion
+        syncMutex.withLock {
+            if (session == tokenStorage.sessionVersion && _state.value.token != null) syncOnce(reportedError, selectCreatedList)
+        }
+    }
+
+    private suspend fun syncOnce(reportedError: String?, selectCreatedList: Int?) {
+        val token = _state.value.token ?: return
+        val session = tokenStorage.sessionVersion
         markSyncAttempt()
         runRequest(
             onFailure = { error ->
@@ -230,41 +316,43 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             }
         ) {
             val api = api()
-            val conflicts = replayPendingOperations(api, token)
-            if (conflicts.isNotEmpty()) {
-                update {
-                    copy(
-                        conflicts = conflicts,
-                        pendingOperationCount = pendingOperations.size,
-                        isOffline = false,
-                        lastSyncError = "Есть конфликт изменений"
-                    )
-                }
+            val conflicts = replayPendingOperations(api, token, session)
+            if (session != tokenStorage.sessionVersion) return@runRequest
+            val revision = localListsRevision
+            val response = api.sync("Bearer $token")
+            if (session != tokenStorage.sessionVersion) return@runRequest
+            if (revision != localListsRevision) {
+                requestSync(reportedError, selectCreatedList)
                 return@runRequest
             }
-            val response = api.sync("Bearer $token")
-            val nextSelected = chooseStartupListId(
-                lists = response.lists,
+            val pendingListIds = pendingOperations.mapNotNull { it.listId }.toSet()
+            val localLists = _state.value.lists.associateBy { it.id }
+            val lists = response.lists.map { serverList ->
+                if (serverList.id in pendingListIds) localLists[serverList.id] ?: serverList else serverList
+            }
+            val nextSelected = selectCreatedList?.takeIf { id -> lists.any { it.id == id } } ?: chooseStartupListId(
+                lists = lists,
                 selectedListId = _state.value.selectedListId,
                 defaultListId = _state.value.defaultListId,
                 preferDefaultList = shouldPreferDefaultList
             )
             val nextDefault = response.lists.firstOrNull { it.id == _state.value.defaultListId }?.id
-            cacheLists(response.lists)
+            cacheLists(lists)
             val syncedAt = localTimestamp()
             appPreferences.lastSuccessfulSync = syncedAt
-            appPreferences.lastSyncError = null
+            val syncError = if (conflicts.isNotEmpty()) "Есть неподтверждённые изменения" else reportedError
+            appPreferences.lastSyncError = syncError
             _state.value = _state.value.copy(
                 token = tokenStorage.loadToken() ?: token,
-                lists = response.lists,
+                lists = lists,
                 selectedListId = nextSelected,
                 defaultListId = nextDefault,
                 pendingOperationCount = pendingOperations.size,
                 isOffline = false,
-                conflicts = emptyList(),
+                conflicts = conflicts.filter { conflict -> pendingOperations.any { it.clientOperationId == conflict.clientOperationId } },
                 lastSuccessfulSync = syncedAt,
-                lastSyncError = null,
-                message = null
+                lastSyncError = syncError,
+                message = reportedError
             )
             saveSelectedListId(nextSelected)
             saveDefaultListId(nextDefault)
@@ -297,6 +385,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun sendLocalConflict(clientOperationId: String) {
+        if (_state.value.conflicts.none { it.clientOperationId == clientOperationId && it.canSendLocal }) return
         pendingOperations = pendingOperations.map {
             if (it.clientOperationId == clientOperationId) it.copy(baseUpdatedAt = null) else it
         }
@@ -356,31 +445,22 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
 
     fun createList(name: String) = viewModelScope.launch {
         val token = _state.value.token ?: return@launch
-        val normalizedName = normalizeFastInput(name)
-        if (normalizedName == null) {
-            update { copy(message = "Укажите название списка") }
-            return@launch
-        }
+        val normalizedName = name.trim()
+        if (!validateInput(normalizedName, 120, "Название списка")) return@launch
         val operationId = newOperationId()
         val tempId = nextTempId().toString()
-        _state.value = _state.value.copy(isLoading = true, message = null)
-        try {
-            api().createList(
+        val session = tokenStorage.sessionVersion
+        runRequest(onFailure = { error ->
+            if (isRetryableSyncError(error) || (error is HttpException && error.code() == 401)) {
+                enqueue(PendingOperation("create_list", clientOperationId = operationId, tempId = tempId, name = normalizedName))
+            }
+        }) {
+            val created = api().createList(
                 authorization = "Bearer $token",
                 clientOperationId = operationId,
                 request = ListCreate(normalizedName, client_operation_id = operationId, temp_id = tempId)
             )
-            sync()
-            _state.value.lists
-                .filter { it.name == normalizedName }
-                .maxByOrNull { it.id }
-                ?.id
-                ?.let { selectList(it) }
-        } catch (error: Exception) {
-            enqueue(PendingOperation("create_list", clientOperationId = operationId, tempId = tempId, name = normalizedName))
-            _state.value = _state.value.copy(isOffline = true, message = "Список будет создан после восстановления связи")
-        } finally {
-            _state.value = _state.value.copy(isLoading = false, pendingOperationCount = pendingOperations.size)
+            if (session == tokenStorage.sessionVersion) requestSync(selectCreatedList = created.id)
         }
     }
 
@@ -389,6 +469,8 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         val listId = _state.value.selectedListId ?: return@launch
         val normalizedName = normalizeFastInput(name) ?: return@launch
         val normalizedQuantity = quantity.trim()
+        if (!validateInput(normalizedName, 180, "Товар") ||
+            !validateInput(normalizedQuantity, 80, "Количество", allowEmpty = true)) return@launch
         addCatalogProduct(normalizedName)
         if (mergeDuplicate) {
             val existingItem = _state.value.lists
@@ -453,6 +535,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
 
     private fun mergeIntoExistingItem(token: String, listId: Int, existingItem: ShoppingItemDto, quantity: String) {
         val nextQuantity = mergeQuantities(existingItem.quantity, quantity)
+        if (!validateInput(nextQuantity, 80, "Количество", allowEmpty = true)) return
         val operationId = newOperationId()
         applyLocalItemUpdate(existingItem.id, quantity = nextQuantity, isChecked = false)
         if (existingItem.id < 0) {
@@ -526,6 +609,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     fun renameSelectedList(name: String) = viewModelScope.launch {
         val token = _state.value.token ?: return@launch
         val listId = _state.value.selectedListId ?: return@launch
+        if (!validateInput(name, 120, "Название списка")) return@launch
         updateLists { lists -> lists.map { if (it.id == listId) it.copy(name = name, updated_at = localTimestamp()) else it } }
         val operationId = newOperationId()
         runOnlineThenSync(
@@ -622,6 +706,8 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
 
     fun updateItem(itemId: Int, name: String, quantity: String) = viewModelScope.launch {
         val token = _state.value.token ?: return@launch
+        if (!validateInput(name, 180, "Товар") ||
+            !validateInput(quantity, 80, "Количество", allowEmpty = true)) return@launch
         val listId = findListIdForItem(itemId) ?: return@launch
         val baseUpdatedAt = findItemSnapshot(itemId)?.item?.updated_at
         applyLocalItemUpdate(itemId, name = name, quantity = quantity)
@@ -807,13 +893,24 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
 
     fun logoutForServerChange() {
         tokenStorage.clearToken()
+        clearCachedAccount()
+        update { clearedForServerChange() }
+    }
+
+    private fun clearCachedAccount() {
         undoDeleteJob?.cancel()
         lastDeletedItem = null
         shouldPreferDefaultList = true
         pendingOperations = emptyList()
         offlineQueueStorage.clear()
         appPreferences.clearCachedSession()
-        update { clearedForServerChange() }
+        appPreferences.cachedSessionKey = null
+    }
+
+    private fun validateInput(value: String, max: Int, field: String, allowEmpty: Boolean = false): Boolean {
+        if ((allowEmpty || value.isNotBlank()) && value.codePointCount(0, value.length) <= max) return true
+        update { copy(message = "$field: допустимо ${if (allowEmpty) "до $max" else "от 1 до $max"} символов") }
+        return false
     }
 
     private suspend fun runOnlineThenSync(
@@ -821,9 +918,11 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         offline: () -> Unit,
         keepUndo: Boolean = false
     ) {
+        val session = tokenStorage.sessionVersion
         _state.value = _state.value.copy(isLoading = true, message = null)
         try {
             online()
+            if (session != tokenStorage.sessionVersion) return
             sync()
             if (!keepUndo) {
                 undoDeleteJob?.cancel()
@@ -834,11 +933,16 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
                 startUndoDeleteTimer()
             }
         } catch (error: Exception) {
-            offline()
-            if (isAuthenticationFailure(error)) {
+            if (error is CancellationException) throw error
+            if (session != tokenStorage.sessionVersion) return
+            val authFailure = isAuthenticationFailure(error)
+            if (authFailure || isRetryableSyncError(error)) offline()
+            if (authFailure) {
                 expireSession()
             } else {
-                _state.value = _state.value.copy(isOffline = true)
+                val retryable = isRetryableSyncError(error)
+                update { copy(isOffline = retryable, message = if (retryable) message else userFriendlyError(error)) }
+                if (!retryable) requestSync(reportedError = userFriendlyError(error))
             }
         } finally {
             _state.value = _state.value.copy(isLoading = false, pendingOperationCount = pendingOperations.size)
@@ -855,15 +959,19 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun runRequest(onFailure: ((Exception) -> Unit)? = null, block: suspend () -> Unit) {
+        val session = tokenStorage.sessionVersion
         _state.value = _state.value.copy(isLoading = true, message = null)
         try {
             block()
         } catch (error: Exception) {
-            if (isAuthenticationFailure(error)) {
+            if (error is CancellationException) throw error
+            if (session != tokenStorage.sessionVersion) return
+            val authFailure = isAuthenticationFailure(error)
+            onFailure?.invoke(error)
+            if (authFailure) {
                 expireSession()
             } else {
-                onFailure?.invoke(error)
-                _state.value = _state.value.copy(message = userFriendlyError(error), isOffline = true)
+                _state.value = _state.value.copy(message = userFriendlyError(error), isOffline = isRetryableSyncError(error))
             }
         } finally {
             _state.value = _state.value.copy(isLoading = false, pendingOperationCount = pendingOperations.size)
@@ -887,6 +995,13 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
 
     private fun userFriendlyError(error: Throwable): String {
         return when {
+            error is HttpException -> when (error.code()) {
+                401 -> "Неверный email или пароль"
+                403 -> "Действие недоступно для этого аккаунта"
+                404 -> "Список или товар недоступен"
+                422 -> "Сервер отклонил введённые данные"
+                else -> "Ошибка сервера (HTTP ${error.code()})"
+            }
             error.message == "Укажите адрес сервера" -> "Укажите адрес сервера"
             error.message?.contains("Expected URL scheme", ignoreCase = true) == true -> "Проверьте адрес сервера"
             else -> error.message ?: "Ошибка"
@@ -894,7 +1009,9 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun isAuthenticationFailure(error: Throwable): Boolean {
-        return _state.value.token != null && error is HttpException && error.code() in setOf(401, 403)
+        if (_state.value.token == null || error !is HttpException) return false
+        return error.code() == 401 ||
+            (error.code() == 403 && isDisabledAccount(runCatching { error.response()?.errorBody()?.string() }.getOrNull()))
     }
 
     private fun expireSession() {
@@ -912,7 +1029,11 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private suspend fun replayPendingOperations(api: com.shoppinglist.mobile.data.ShoppingApi, token: String): List<SyncConflict> {
+    private suspend fun replayPendingOperations(
+        api: com.shoppinglist.mobile.data.ShoppingApi,
+        token: String,
+        session: Long
+    ): List<SyncConflict> {
         val operations = pendingOperations.map { it.withOperationId() }
         if (operations.isEmpty()) return emptyList()
         if (operations != pendingOperations) {
@@ -923,100 +1044,103 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             .lists
             .flatMap { it.items }
             .associateBy { it.id }
-        val conflicts = operations.mapNotNull { it.findConflict(serverItems[it.itemId]) }
-        if (conflicts.isNotEmpty()) {
-            pendingOperations = operations
-            savePendingOperations()
-            return conflicts
-        }
-        loop@ for (operation in operations) {
-            when (operation.type) {
-                "create_list" -> {
-                    api.createList(
-                        authorization = "Bearer $token",
-                        clientOperationId = operation.operationId(),
-                        request = ListCreate(
-                            name = operation.name.orEmpty(),
-                            client_operation_id = operation.operationId(),
-                            temp_id = operation.tempId ?: operation.itemId?.toString()
-                        )
-                    )
-                }
-                "create_item" -> {
-                    val listId = operation.listId ?: continue@loop
-                    api.createItem(
-                        authorization = "Bearer $token",
-                        clientOperationId = operation.operationId(),
-                        listId = listId,
-                        request = ItemCreate(
-                            name = operation.name.orEmpty(),
-                            quantity = operation.quantity.orEmpty(),
-                            is_checked = operation.isChecked == true,
-                            client_operation_id = operation.operationId(),
-                            temp_id = operation.tempId ?: operation.itemId?.toString()
-                        )
-                    )
-                }
-                "update_item" -> {
-                    val itemId = operation.itemId ?: continue@loop
-                    api.updateItem(
-                        authorization = "Bearer $token",
-                        clientOperationId = operation.operationId(),
-                        itemId = itemId,
-                        request = ItemUpdate(name = operation.name, quantity = operation.quantity, is_checked = operation.isChecked)
-                    )
-                }
-                "delete_item" -> {
-                    val itemId = operation.itemId ?: continue@loop
-                    api.deleteItem("Bearer $token", operation.operationId(), itemId)
-                }
-                "clear_list" -> {
-                    val listId = operation.listId ?: continue@loop
-                    api.clearList("Bearer $token", operation.operationId(), listId)
-                }
-                "clear_checked" -> {
-                    val listId = operation.listId ?: continue@loop
-                    api.clearCheckedItems("Bearer $token", operation.operationId(), listId)
-                }
-                "restore_checked" -> {
-                    val listId = operation.listId ?: continue@loop
-                    api.restoreCheckedItems("Bearer $token", operation.operationId(), listId)
-                }
-                "rename_list" -> {
-                    val listId = operation.listId ?: continue@loop
-                    api.updateList(
-                        authorization = "Bearer $token",
-                        clientOperationId = operation.operationId(),
-                        listId = listId,
-                        request = ListUpdate(operation.name.orEmpty())
-                    )
+        return replayQueue(
+            operations = operations,
+            isPending = { tokenStorage.sessionVersion == session && it in pendingOperations },
+            findConflict = { it.findConflict(serverItems[it.itemId]) },
+            send = { sendQueuedOperation(api, token, it) },
+            rejected = { operation, error ->
+                SyncConflict(
+                    clientOperationId = operation.operationId(),
+                    itemName = operation.name ?: serverItems[operation.itemId]?.name ?: "Список покупок",
+                    localDescription = describeLocalChange(operation),
+                    serverDescription = userFriendlyError(error),
+                    canSendLocal = false
+                )
+            },
+            acknowledge = { operation ->
+                if (tokenStorage.sessionVersion == session) {
+                    pendingOperations = pendingOperations.filterNot { it == operation }
+                    savePendingOperations()
                 }
             }
+        )
+    }
+
+    private suspend fun sendQueuedOperation(
+        api: com.shoppinglist.mobile.data.ShoppingApi,
+        token: String,
+        operation: PendingOperation
+    ) {
+        when (operation.type) {
+            "create_list" -> {
+                api.createList(
+                    authorization = "Bearer $token",
+                    clientOperationId = operation.operationId(),
+                    request = ListCreate(
+                        name = operation.name.orEmpty(),
+                        client_operation_id = operation.operationId(),
+                        temp_id = operation.tempId ?: operation.itemId?.toString()
+                    )
+                )
+            }
+            "create_item" -> {
+                val listId = requireNotNull(operation.listId)
+                api.createItem(
+                    authorization = "Bearer $token",
+                    clientOperationId = operation.operationId(),
+                    listId = listId,
+                    request = ItemCreate(
+                        name = operation.name.orEmpty(),
+                        quantity = operation.quantity.orEmpty(),
+                        is_checked = operation.isChecked == true,
+                        client_operation_id = operation.operationId(),
+                        temp_id = operation.tempId ?: operation.itemId?.toString()
+                    )
+                )
+            }
+            "update_item" -> {
+                val itemId = requireNotNull(operation.itemId)
+                api.updateItem(
+                    authorization = "Bearer $token",
+                    clientOperationId = operation.operationId(),
+                    itemId = itemId,
+                    request = ItemUpdate(name = operation.name, quantity = operation.quantity, is_checked = operation.isChecked)
+                )
+            }
+            "delete_item" -> {
+                val itemId = requireNotNull(operation.itemId)
+                api.deleteItem("Bearer $token", operation.operationId(), itemId)
+            }
+            "clear_list" -> {
+                val listId = requireNotNull(operation.listId)
+                api.clearList("Bearer $token", operation.operationId(), listId)
+            }
+            "clear_checked" -> {
+                val listId = requireNotNull(operation.listId)
+                api.clearCheckedItems("Bearer $token", operation.operationId(), listId)
+            }
+            "restore_checked" -> {
+                val listId = requireNotNull(operation.listId)
+                api.restoreCheckedItems("Bearer $token", operation.operationId(), listId)
+            }
+            "rename_list" -> {
+                val listId = requireNotNull(operation.listId)
+                api.updateList(
+                    authorization = "Bearer $token",
+                    clientOperationId = operation.operationId(),
+                    listId = listId,
+                    request = ListUpdate(operation.name.orEmpty())
+                )
+            }
+            else -> throw IllegalArgumentException("Неизвестное действие")
         }
-        pendingOperations = emptyList()
-        savePendingOperations()
-        return emptyList()
     }
 
     private fun enqueue(operation: PendingOperation) {
-        pendingOperations = compactOperations(pendingOperations + operation.withOperationId())
+        pendingOperations = pendingOperations + operation.withOperationId()
         savePendingOperations()
         _state.value = _state.value.copy(pendingOperationCount = pendingOperations.size)
-    }
-
-    private fun compactOperations(operations: List<PendingOperation>): List<PendingOperation> {
-        val compacted = mutableListOf<PendingOperation>()
-        for (operation in operations) {
-            val index = compacted.indexOfLast {
-                it.type == operation.type && it.listId == operation.listId && it.itemId == operation.itemId
-            }
-            if (operation.type in listOf("update_item", "rename_list") && index >= 0) {
-                compacted[index] = operation
-            } else {
-                compacted.add(operation)
-            }
-        }
-        return compacted
     }
 
     private fun updateQueuedCreatedItem(itemId: Int, name: String? = null, quantity: String? = null, isChecked: Boolean? = null) {
@@ -1075,6 +1199,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun updateLists(transform: (List<ShoppingListDto>) -> List<ShoppingListDto>) {
+        localListsRevision++
         val lists = transform(_state.value.lists)
         cacheLists(lists)
         _state.value = _state.value.copy(lists = lists)

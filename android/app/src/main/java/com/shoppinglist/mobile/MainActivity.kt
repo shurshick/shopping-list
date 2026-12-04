@@ -828,11 +828,11 @@ private fun SyncConflictDialog(
     val conflict = conflicts.first()
     AlertDialog(
         onDismissRequest = {},
-        title = { Text("Конфликт изменений") },
+        title = { Text(if (conflict.canSendLocal) "Конфликт изменений" else "Изменение не отправлено") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Этот товар изменён на двух телефонах.")
-                DiagnosticsLine("Товар", conflict.itemName)
+                if (conflict.canSendLocal) Text("Этот товар изменён на двух телефонах.")
+                DiagnosticsLine("Позиция", conflict.itemName)
                 DiagnosticsLine("На этом телефоне", conflict.localDescription)
                 DiagnosticsLine("На сервере", conflict.serverDescription)
                 if (conflicts.size > 1) {
@@ -841,13 +841,15 @@ private fun SyncConflictDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSendLocal(conflict.clientOperationId) }) {
-                Text("Отправить моё")
+            if (conflict.canSendLocal) {
+                Button(onClick = { onSendLocal(conflict.clientOperationId) }) { Text("Отправить моё") }
+            } else {
+                Button(onClick = { onKeepServer(conflict.clientOperationId) }) { Text("Убрать из очереди") }
             }
         },
         dismissButton = {
-            TextButton(onClick = { onKeepServer(conflict.clientOperationId) }) {
-                Text("Оставить сервер")
+            if (conflict.canSendLocal) {
+                TextButton(onClick = { onKeepServer(conflict.clientOperationId) }) { Text("Оставить сервер") }
             }
         }
     )

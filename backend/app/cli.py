@@ -4,10 +4,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import cast, delete, func, select
+from sqlalchemy.dialects.postgresql import REGCLASS
 
 from .database import SessionLocal
-from .models import ActivityLog, ListInvite, ListMember, ServerSetting, ShoppingItem, ShoppingList, User
+from .models import ActivityLog, ClientOperation, ListInvite, ListMember, ServerSetting, ShoppingItem, ShoppingList, User
 from .services.diagnostics_service import record_event
 from .services.migration_service import migration_status
 from .time_utils import utc_now
@@ -110,6 +111,15 @@ def write_backup(output: Path, include_auth_hashes: bool = False) -> None:
     record_event("backup created", str(output))
 
 
+def advance_postgres_sequences(db) -> None:
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    for model in (User, ShoppingList, ListMember, ShoppingItem):
+        sequence = cast(func.pg_get_serial_sequence(model.__tablename__, "id"), REGCLASS)
+        restored_max = select(func.coalesce(func.max(model.id), 0)).scalar_subquery()
+        db.execute(select(func.setval(sequence, func.greatest(restored_max, func.nextval(sequence)))))
+
+
 def restore_backup(input_path: Path, force: bool = False) -> None:
     data = json.loads(input_path.read_text(encoding="utf-8"))
     if data.get("format") != "shopping-list-backup-v1":
@@ -121,7 +131,7 @@ def restore_backup(input_path: Path, force: bool = False) -> None:
             raise SystemExit("Database is not empty. Use --force only after making a separate backup.")
 
         if force:
-            for model in (ActivityLog, ListInvite, ShoppingItem, ListMember, ShoppingList, ServerSetting, User):
+            for model in (ClientOperation, ActivityLog, ListInvite, ShoppingItem, ListMember, ShoppingList, ServerSetting, User):
                 db.execute(delete(model))
 
         for row in data.get("users", []):
@@ -142,6 +152,7 @@ def restore_backup(input_path: Path, force: bool = False) -> None:
                     created_at=parse_dt(row.get("created_at")) or utc_now(),
                 )
             )
+        db.flush()
         for row in data.get("server_settings", []):
             db.add(
                 ServerSetting(
@@ -163,6 +174,7 @@ def restore_backup(input_path: Path, force: bool = False) -> None:
                     archived_at=parse_dt(row.get("archived_at")),
                 )
             )
+        db.flush()
         for row in data.get("memberships", []):
             db.add(ListMember(id=row["id"], list_id=row["list_id"], user_id=row["user_id"]))
         for row in data.get("items", []):
@@ -176,6 +188,8 @@ def restore_backup(input_path: Path, force: bool = False) -> None:
                     updated_at=parse_dt(row.get("updated_at")) or utc_now(),
                 )
             )
+        db.flush()
+        advance_postgres_sequences(db)
         db.commit()
         record_event("backup restored", str(input_path), "warning")
 

@@ -27,6 +27,7 @@ data class ListCreate(
     val client_operation_id: String? = null,
     val temp_id: String? = null
 )
+data class CreatedListDto(val id: Int)
 data class ListUpdate(val name: String)
 data class ItemCreate(
     val name: String,

@@ -8,6 +8,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.HttpException
 
@@ -72,10 +73,49 @@ class ApiClientTest {
         }
     }
 
+    @Test
+    fun temporaryRefreshErrorDoesNotBecomeUnauthorizedOrClearTokens() = runBlocking {
+        val tokenStore = FakeTokenStore("expired-access", "valid-refresh")
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.start()
+        try {
+            val error = runCatching {
+                ApiClient.create(server.url("/").toString(), tokenStore).sync("Bearer expired-access")
+            }.exceptionOrNull()
+            assertTrue(error is SessionRefreshException)
+            assertEquals("expired-access", tokenStore.accessToken)
+            assertEquals("valid-refresh", tokenStore.refreshToken)
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun previousClientCannotUseCredentialsFromAnotherSession() = runBlocking {
+        val tokenStore = FakeTokenStore("old-access", "old-refresh")
+        val server = MockWebServer()
+        server.start()
+        try {
+            val oldApi = ApiClient.create(server.url("/").toString(), tokenStore)
+            tokenStore.clearToken()
+            tokenStore.saveTokens("new-access", "new-refresh")
+            val error = runCatching { oldApi.sync("Bearer old-access") }.exceptionOrNull()
+            assertTrue(error is java.io.IOException)
+            assertEquals(0, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
     private class FakeTokenStore(
         var accessToken: String?,
         var refreshToken: String?
     ) : SessionTokenStore {
+        override var sessionVersion: Long = 0
+            private set
         override fun loadToken(): String? = accessToken
 
         override fun loadRefreshToken(): String? = refreshToken
@@ -86,6 +126,7 @@ class ApiClientTest {
         }
 
         override fun clearToken() {
+            sessionVersion++
             accessToken = null
             refreshToken = null
         }

@@ -1,6 +1,6 @@
 # API сервера
 
-Актуально для версии `v1.5.4`.
+Актуально для версии `v1.5.5`.
 
 Базовый адрес: `https://your-domain.example`
 
@@ -61,8 +61,8 @@ Authorization: Bearer <token>
 
 ```text
 X-Client-App: shopping-list-android
-X-Client-Version: 1.5.4
-X-Client-Version-Code: 37
+X-Client-Version: 1.5.5
+X-Client-Version-Code: 38
 X-Client-Platform: android
 X-Client-Os-Version: 14
 ```
@@ -139,7 +139,7 @@ Android-экран диагностики использует `/health/live`, `
 ```json
 {
   "status": "ok",
-  "version": "1.5.4",
+  "version": "1.5.5",
   "timestamp": "2026-06-13T12:00:00"
 }
 ```

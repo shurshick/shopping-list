@@ -6,6 +6,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
 interface SessionTokenStore {
+    val sessionVersion: Long
     fun loadToken(): String?
     fun loadRefreshToken(): String?
     fun saveTokens(accessToken: String, refreshToken: String?)
@@ -15,6 +16,9 @@ interface SessionTokenStore {
 class TokenStorage(context: Context) : SessionTokenStore {
     private val legacyPreferences = context.getSharedPreferences("shopping-list", Context.MODE_PRIVATE)
     private val securePreferences = createSecurePreferences(context)
+    @Volatile
+    override var sessionVersion: Long = 0
+        private set
 
     override fun loadToken(): String? {
         val encryptedToken = securePreferences.getString("token", null)
@@ -44,7 +48,15 @@ class TokenStorage(context: Context) : SessionTokenStore {
         legacyPreferences.edit().remove("token").apply()
     }
 
+    @Synchronized
+    fun replaceSession(accessToken: String, refreshToken: String?) {
+        sessionVersion++
+        saveTokens(accessToken, refreshToken)
+    }
+
+    @Synchronized
     override fun clearToken() {
+        sessionVersion++
         securePreferences.edit().remove("token").remove("refreshToken").apply()
         legacyPreferences.edit().remove("token").apply()
     }

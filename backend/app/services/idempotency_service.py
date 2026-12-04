@@ -1,6 +1,7 @@
 import json
 
 from fastapi.encoders import jsonable_encoder
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import User
@@ -18,6 +19,9 @@ def replay_client_operation(db: Session, user: User, client_operation_id: str | 
     client_operation_id = normalize_client_operation_id(client_operation_id)
     if client_operation_id is None:
         return None
+    if db.get_bind().dialect.name == "postgresql":
+        # Serialize operation lookup and mutation for requests from the same user.
+        db.execute(select(User.id).where(User.id == user.id).with_for_update(key_share=True))
     operation = get_client_operation(db, user.id, client_operation_id)
     if operation is None:
         return None

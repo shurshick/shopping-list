@@ -2,6 +2,7 @@ package com.shoppinglist.mobile.data
 
 import android.os.Build
 import com.google.gson.Gson
+import com.google.gson.JsonParseException
 import com.shoppinglist.mobile.BuildConfig
 import com.shoppinglist.mobile.data.local.SessionTokenStore
 import com.shoppinglist.mobile.data.local.normalizeServerUrl
@@ -14,30 +15,30 @@ import okhttp3.Route
 import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import java.io.IOException
+
+internal class SessionRefreshException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 object ApiClient {
     private val refreshLock = Any()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val gson = Gson()
-    private val refreshClient = OkHttpClient()
+    private val refreshClient = OkHttpClient.Builder().followRedirects(false).build()
 
     fun create(baseUrl: String, tokenStore: SessionTokenStore? = null): ShoppingApi {
         val normalizedBaseUrl = normalizeBaseUrl(baseUrl)
+        val sessionVersion = tokenStore?.sessionVersion
         val clientBuilder = OkHttpClient.Builder()
         if (tokenStore != null) {
             clientBuilder.addInterceptor { chain ->
                 val request = chain.request()
-                val currentToken = tokenStore.loadToken()
                 val authorization = request.header("Authorization")
-                val updatedRequest = if (
-                    !currentToken.isNullOrBlank() &&
-                    authorization?.startsWith("Bearer ") == true &&
-                    authorization != "Bearer $currentToken"
-                ) {
-                    request.withBearerToken(currentToken)
-                } else {
-                    request
-                }
+                val updatedRequest = if (authorization?.startsWith("Bearer ") == true) {
+                    val token = synchronized(tokenStore) {
+                        tokenStore.loadToken().takeIf { tokenStore.sessionVersion == sessionVersion }
+                    } ?: throw IOException("Сессия изменена")
+                    request.withBearerToken(token)
+                } else request
                 chain.proceed(updatedRequest)
             }
         }
@@ -53,7 +54,7 @@ object ApiClient {
             )
         }
         if (tokenStore != null) {
-            clientBuilder.authenticator(SessionAuthenticator(normalizedBaseUrl, tokenStore))
+            clientBuilder.authenticator(SessionAuthenticator(normalizedBaseUrl, tokenStore, checkNotNull(sessionVersion)))
         }
         addDebugLogging(clientBuilder)
         val client = clientBuilder.build()
@@ -74,7 +75,8 @@ object ApiClient {
 
     private class SessionAuthenticator(
         private val baseUrl: String,
-        private val tokenStore: SessionTokenStore
+        private val tokenStore: SessionTokenStore,
+        private val sessionVersion: Long
     ) : Authenticator {
         override fun authenticate(route: Route?, response: Response): Request? {
             if (responseCount(response) >= 2) return null
@@ -84,42 +86,52 @@ object ApiClient {
                 ?: return null
 
             return synchronized(refreshLock) {
-                val currentToken = tokenStore.loadToken()
-                if (!currentToken.isNullOrBlank() && currentToken != requestToken) {
-                    return@synchronized response.request.withBearerToken(currentToken)
+                val refreshToken = synchronized(tokenStore) {
+                    if (tokenStore.sessionVersion != sessionVersion) return null
+                    val currentToken = tokenStore.loadToken() ?: return null
+                    if (currentToken != requestToken) return response.request.withBearerToken(currentToken)
+                    tokenStore.loadRefreshToken()
+                } ?: return null
+                val tokens = refreshTokens(baseUrl, refreshToken) ?: return null
+                synchronized(tokenStore) {
+                    if (tokenStore.sessionVersion != sessionVersion) return null
+                    tokenStore.saveTokens(tokens.access_token, tokens.refresh_token ?: refreshToken)
+                    response.request.withBearerToken(tokens.access_token)
                 }
-
-                val refreshToken = tokenStore.loadRefreshToken() ?: return@synchronized null
-                val refreshedToken = refreshTokens(baseUrl, refreshToken, tokenStore) ?: return@synchronized null
-                response.request.withBearerToken(refreshedToken)
             }
         }
     }
 
     private fun refreshTokens(
         baseUrl: String,
-        refreshToken: String,
-        tokenStore: SessionTokenStore
-    ): String? {
-        return runCatching {
+        refreshToken: String
+    ): TokenResponse? {
+        try {
             val request = Request.Builder()
                 .url("${baseUrl}auth/refresh")
                 .header("X-Client-App", "shopping-list-android")
                 .header("X-Client-Version", BuildConfig.VERSION_NAME)
                 .post(gson.toJson(RefreshTokenRequest(refreshToken)).toRequestBody(jsonMediaType))
                 .build()
-            refreshClient.newCall(request).execute().use { response ->
-                if (response.code == 401 || response.code == 403) {
-                    tokenStore.clearToken()
-                    return@use null
+            return refreshClient.newCall(request).execute().use { response ->
+                if (response.code == 401) return@use null
+                if (response.code == 403 && isDisabledAccount(response.body?.string())) return@use null
+                if (!response.isSuccessful) {
+                    throw SessionRefreshException("Не удалось обновить вход (HTTP ${response.code}). Повторите синхронизацию.")
                 }
-                if (!response.isSuccessful) return@use null
                 val tokens = response.body?.string()?.let { gson.fromJson(it, TokenResponse::class.java) }
-                    ?: return@use null
-                tokenStore.saveTokens(tokens.access_token, tokens.refresh_token)
-                tokens.access_token
+                if (tokens?.access_token.isNullOrBlank()) {
+                    throw SessionRefreshException("Сервер не вернул токен входа. Повторите синхронизацию.")
+                }
+                tokens
             }
-        }.getOrNull()
+        } catch (error: SessionRefreshException) {
+            throw error
+        } catch (error: IOException) {
+            throw SessionRefreshException("Не удалось обновить вход. Повторите синхронизацию.", error)
+        } catch (error: JsonParseException) {
+            throw SessionRefreshException("Не удалось прочитать ответ при обновлении входа.", error)
+        }
     }
 
     private fun Request.withBearerToken(token: String): Request {
@@ -136,3 +148,12 @@ object ApiClient {
         return count
     }
 }
+
+internal fun isDisabledAccount(body: String?): Boolean {
+    val detail = runCatching {
+        Gson().fromJson(body, AccountError::class.java)?.detail
+    }.getOrNull()
+    return detail == "Учетная запись отключена"
+}
+
+private data class AccountError(val detail: String?)

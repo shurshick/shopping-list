@@ -8,6 +8,12 @@ import com.shoppinglist.mobile.data.ShoppingListDto
 class AppPreferences(context: Context, private val gson: Gson) {
     private val preferences = context.getSharedPreferences("shopping-list", Context.MODE_PRIVATE)
 
+    var cachedSessionKey: String?
+        get() = preferences.getString("cachedSessionKey", null)
+        set(value) {
+            preferences.edit().putString("cachedSessionKey", value).apply()
+        }
+
     var serverUrl: String
         get() = preferences.getString("serverUrl", "") ?: ""
         set(value) {

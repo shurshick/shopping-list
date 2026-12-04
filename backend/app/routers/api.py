@@ -5,6 +5,8 @@ from datetime import timedelta
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
 from sqlalchemy import delete, func, select, text
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, selectinload
 
 from ..config import settings
@@ -43,7 +45,7 @@ from ..setup import get_server_settings
 from ..time_utils import utc_now
 
 
-APP_VERSION = "1.5.4"
+APP_VERSION = "1.5.5"
 
 router = APIRouter()
 
@@ -55,9 +57,13 @@ def clean_client_header(value: str | None, max_length: int) -> str:
 
 
 def parse_client_version_code(value: str | None) -> int | None:
-    if value is None or not value.strip().isdigit():
+    if value is None:
         return None
-    return int(value.strip()[:10])
+    raw = value.strip()
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 10:
+        return None
+    version = int(raw)
+    return version if version <= 2_147_483_647 else None
 
 
 def issue_token_pair(user_id: int) -> TokenResponse:
@@ -876,9 +882,12 @@ def require_list_owner(db: Session, user: User, list_id: int) -> ShoppingList:
 
 
 def add_member_if_missing(db: Session, list_id: int, user_id: int) -> None:
-    exists = db.scalar(select(ListMember.id).where(ListMember.list_id == list_id, ListMember.user_id == user_id))
-    if exists is None:
-        db.add(ListMember(list_id=list_id, user_id=user_id))
+    insert = postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    db.execute(
+        insert(ListMember)
+        .values(list_id=list_id, user_id=user_id)
+        .on_conflict_do_nothing(index_elements=["list_id", "user_id"])
+    )
 
 
 def invite_is_expired(invite: ListInvite) -> bool:
@@ -1324,6 +1333,8 @@ def accept_invite(token: str, current_user: User = Depends(get_current_user), db
     invite = db.scalar(select(ListInvite).where(ListInvite.token == token).with_for_update())
     if invite is None or invite.used_at is not None or invite.revoked_at is not None or invite_is_expired(invite):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Приглашение не найдено")
+    if db.scalar(select(ShoppingList.id).where(ShoppingList.id == invite.list_id, ShoppingList.archived_at.is_(None))) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Приглашение не найдено")
     add_member_if_missing(db, invite.list_id, current_user.id)
     invite.used_at = utc_now()
     write_activity(db, current_user, "invite_accepted", list_id=invite.list_id)
@@ -1424,7 +1435,7 @@ def update_item(
     if item is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Товар не найден")
     require_list_access(db, current_user, item.list_id)
-    update = payload.model_dump(exclude_unset=True)
+    update = payload.model_dump(exclude_none=True)
     old_checked = item.is_checked
     old_name = item.name
     for key, value in update.items():
