@@ -4,6 +4,7 @@
 
 Один тег GitHub Release = один файл:
 
+- `v1.5.6` -> `docs/releases/v1.5.6.md`
 - `v1.5.5` -> `docs/releases/v1.5.5.md`
 - `v1.5.4` -> `docs/releases/v1.5.4.md`
 - `v1.5.3` -> `docs/releases/v1.5.3.md`

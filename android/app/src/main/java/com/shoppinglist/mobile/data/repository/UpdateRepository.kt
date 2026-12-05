@@ -4,10 +4,13 @@ import android.content.Context
 import com.shoppinglist.mobile.BuildConfig
 import com.shoppinglist.mobile.data.local.UpdatePreferences
 import com.shoppinglist.mobile.data.remote.UpdateApi
+import com.shoppinglist.mobile.data.remote.GitHubReleaseDto
 import com.shoppinglist.mobile.domain.model.AppUpdateInfo
 import com.shoppinglist.mobile.domain.model.VersionComparator
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import kotlinx.coroutines.CancellationException
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 
@@ -18,38 +21,15 @@ class UpdateRepository(
 ) {
     suspend fun checkForUpdate(
         currentVersion: String = BuildConfig.VERSION_NAME,
-        force: Boolean = false
+        manual: Boolean = false
     ): AppUpdateInfo? {
-        if (!force && !preferences.shouldCheck()) return null
-        if (!force) preferences.markChecked()
-
-        return runCatching {
-            val release = api.latestRelease()
-            val latestVersion = release.tag_name?.takeIf { it.isNotBlank() } ?: return@runCatching null
-            val releaseUrl = release.html_url?.takeIf { it.isNotBlank() } ?: return@runCatching null
-            val apkUrl = release.assets
-                .orEmpty()
-                .firstOrNull { asset ->
-                    val name = asset.name.orEmpty()
-                    name.startsWith("shopping-list-android-") && name.endsWith(".apk")
-                }
-                ?.browser_download_url
-                ?: release.assets.orEmpty().firstOrNull { it.name.orEmpty().endsWith(".apk") }?.browser_download_url
-
-            if (apkUrl.isNullOrBlank()) return@runCatching null
-            if (!VersionComparator.isNewer(latestVersion, currentVersion)) return@runCatching null
-            if (preferences.isDismissed(latestVersion)) return@runCatching null
-
-            AppUpdateInfo(
-                latestVersion = latestVersion,
-                currentVersion = currentVersion,
-                releaseUrl = releaseUrl,
-                apkDownloadUrl = apkUrl,
-                releaseName = release.name,
-                publishedAt = release.published_at,
-                isUpdateAvailable = true
-            )
-        }.getOrNull()
+        return try {
+            availableUpdate(api.latestRelease(), currentVersion, manual, preferences::isDismissed)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun dismissUpdate(version: String) {
@@ -80,4 +60,24 @@ class UpdateRepository(
                 .create(UpdateApi::class.java)
         }
     }
+}
+
+internal fun availableUpdate(
+    release: GitHubReleaseDto,
+    currentVersion: String,
+    manual: Boolean,
+    isDismissed: (String) -> Boolean
+): AppUpdateInfo? {
+    val version = release.tag_name?.takeIf { it.isNotBlank() } ?: return null
+    if (!VersionComparator.isNewer(version, currentVersion)) return null
+    if (!manual && isDismissed(version)) return null
+
+    val name = "shopping-list-android-$version.apk"
+    val asset = release.assets.orEmpty().firstOrNull { it.name == name } ?: return null
+    val url = asset.browser_download_url?.toHttpUrlOrNull() ?: return null
+    if (!url.isHttps || url.host != "github.com" || url.port != 443 ||
+        url.pathSegments != listOf("shurshick", "shopping-list", "releases", "download", version, name) ||
+        url.username.isNotEmpty() || url.password.isNotEmpty()
+    ) return null
+    return AppUpdateInfo(version, currentVersion, url.toString(), asset.size, asset.digest)
 }

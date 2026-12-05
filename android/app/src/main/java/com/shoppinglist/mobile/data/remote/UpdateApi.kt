@@ -9,13 +9,12 @@ interface UpdateApi {
 
 data class GitHubReleaseDto(
     val tag_name: String?,
-    val html_url: String?,
-    val name: String?,
-    val published_at: String?,
     val assets: List<GitHubReleaseAssetDto>?
 )
 
 data class GitHubReleaseAssetDto(
     val name: String?,
-    val browser_download_url: String?
+    val browser_download_url: String?,
+    val size: Long? = null,
+    val digest: String? = null
 )

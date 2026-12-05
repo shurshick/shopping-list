@@ -6,11 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -95,6 +98,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.shoppinglist.mobile.BuildConfig
+import com.shoppinglist.mobile.data.repository.ApkUpdateDownload
 import com.shoppinglist.mobile.data.repository.UpdateRepository
 import com.shoppinglist.mobile.domain.model.AppUpdateInfo
 import com.shoppinglist.mobile.domain.model.DiagnosticsEndpointStatus
@@ -102,20 +106,40 @@ import com.shoppinglist.mobile.domain.model.DiagnosticsInfo
 import com.shoppinglist.mobile.ui.ShoppingUiState
 import com.shoppinglist.mobile.ui.ShoppingViewModel
 import com.shoppinglist.mobile.ui.SyncConflict
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ShoppingViewModel by viewModels()
+    private val updateRepository by lazy { UpdateRepository(applicationContext) }
+    private val apkDownload by lazy { ApkUpdateDownload(applicationContext) }
+    private var startupUpdate by mutableStateOf<AppUpdateInfo?>(null)
+    private var pendingApkName: String? = null
+    private var downloadingUpdate by mutableStateOf(false)
+    private var updateFailure by mutableStateOf<Pair<String, String>?>(null)
+    private var updateDownloadUrl: String? = null
+    private val installPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val apk = pendingApkName?.let { File(apkDownload.directory, it) }
+        pendingApkName = null
+        if (apk != null) {
+            if (packageManager.canRequestPackageInstalls()) {
+                openInstaller(apk)
+            } else {
+                showInstallError("Для установки разрешите обновление из «Списка покупок» в настройках Android.")
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingApkName = savedInstanceState?.getString("pendingApkName")
+        updateDownloadUrl = savedInstanceState?.getString("updateDownloadUrl")
         handleInviteIntent(intent)
+        if (savedInstanceState == null) {
+            lifecycleScope.launch { startupUpdate = updateRepository.checkForUpdate() }
+        }
         setContent {
             val state by viewModel.state.collectAsState()
             val useDarkTheme = when (state.themeMode) {
@@ -169,12 +193,92 @@ class MainActivity : ComponentActivity() {
                             viewModel::checkDiagnostics,
                             viewModel::retrySyncFromDiagnostics,
                             viewModel::currentDiagnosticsInfo,
-                            viewModel::clearLocalCacheFromDiagnostics
+                            viewModel::clearLocalCacheFromDiagnostics,
+                            updateRepository,
+                            startupUpdate,
+                            { update -> startupUpdate = null; update?.let { updateRepository.dismissUpdate(it.latestVersion) } },
+                            downloadingUpdate,
+                            ::downloadUpdate
                         )
                     }
                 }
+                updateFailure?.let { (message, downloadUrl) ->
+                    AlertDialog(
+                        onDismissRequest = { updateFailure = null },
+                        title = { Text("Обновление приложения") },
+                        text = { Text(message) },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                updateFailure = null
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    Toast.makeText(this, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
+                                }
+                            }) { Text("Скачать в браузере") }
+                        },
+                        dismissButton = { TextButton(onClick = { updateFailure = null }) { Text("Закрыть") } }
+                    )
+                }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pendingApkName", pendingApkName)
+        outState.putString("updateDownloadUrl", updateDownloadUrl)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun downloadUpdate(update: AppUpdateInfo) {
+        if (downloadingUpdate || pendingApkName != null) return
+        updateDownloadUrl = update.apkDownloadUrl
+        downloadingUpdate = true
+        lifecycleScope.launch {
+            try {
+                val apk = apkDownload.download(update)
+                if (packageManager.canRequestPackageInstalls()) {
+                    openInstaller(apk)
+                } else {
+                    pendingApkName = apk.name
+                    installPermission.launch(
+                        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", packageName, null))
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: java.io.IOException) {
+                showInstallError(error.message ?: "Не удалось скачать обновление")
+            } catch (_: Exception) {
+                pendingApkName = null
+                showInstallError("Не удалось открыть настройки установки")
+            } finally {
+                downloadingUpdate = false
+            }
+        }
+    }
+
+    private fun openInstaller(apk: File) {
+        if (!apk.isFile) {
+            showInstallError("Скачанный APK недоступен. Скачайте обновление заново.")
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apk)
+            startActivity(
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            )
+        } catch (_: Exception) {
+            showInstallError("Не удалось открыть установщик Android")
+        }
+    }
+
+    private fun showInstallError(message: String) {
+        val url = updateDownloadUrl
+        if (url != null) updateFailure = message to url
+        else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -300,7 +404,12 @@ private fun ShoppingScreen(
     onCheckDiagnostics: () -> Unit,
     onRetrySync: () -> Unit,
     onDiagnosticsInfo: () -> DiagnosticsInfo,
-    onClearLocalCache: () -> Unit
+    onClearLocalCache: () -> Unit,
+    updateRepository: UpdateRepository,
+    appUpdateInfo: AppUpdateInfo?,
+    onHideUpdate: (AppUpdateInfo?) -> Unit,
+    downloadingUpdate: Boolean,
+    onDownloadUpdate: (AppUpdateInfo) -> Unit
 ) {
     var itemName by remember { mutableStateOf("") }
     var quantity by remember { mutableStateOf("") }
@@ -325,9 +434,6 @@ private fun ShoppingScreen(
     var aboutDialogOpen by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<com.shoppinglist.mobile.data.ShoppingItemDto?>(null) }
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val updateRepository = remember { UpdateRepository(context.applicationContext) }
-    var appUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     val selectedList = state.lists.firstOrNull { it.id == state.selectedListId }
     val visibleItems = remember(selectedList?.items) {
         selectedList?.items.orEmpty().sortedWith { first, second ->
@@ -341,14 +447,10 @@ private fun ShoppingScreen(
     val activeItems = remember(visibleItems) { visibleItems.filterNot { it.is_checked } }
     val purchasedItems = remember(visibleItems) { visibleItems.filter { it.is_checked } }
 
-    LaunchedEffect(Unit) {
-        appUpdateInfo = updateRepository.checkForUpdate(force = true)
-    }
-
     LaunchedEffect(appUpdateInfo?.latestVersion) {
         if (appUpdateInfo != null) {
             delay(10_000)
-            appUpdateInfo = null
+            onHideUpdate(null)
         }
     }
 
@@ -488,18 +590,10 @@ private fun ShoppingScreen(
                 item {
                     UpdateBanner(
                         updateInfo = updateInfo,
-                        onDownload = {
-                            scope.launch {
-                                installApkUpdate(context, updateInfo.apkDownloadUrl ?: updateInfo.releaseUrl) { message ->
-                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
+                        downloading = downloadingUpdate,
+                        onDownload = { onDownloadUpdate(updateInfo) },
                         onDismiss = {
-                            scope.launch {
-                                updateRepository.dismissUpdate(updateInfo.latestVersion)
-                                appUpdateInfo = null
-                            }
+                            onHideUpdate(updateInfo)
                         }
                     )
                 }
@@ -765,7 +859,12 @@ private fun ShoppingScreen(
     }
 
     if (aboutDialogOpen) {
-        AboutDialog(updateRepository = updateRepository, onDismiss = { aboutDialogOpen = false })
+        AboutDialog(
+            updateRepository = updateRepository,
+            downloading = downloadingUpdate,
+            onDownload = onDownloadUpdate,
+            onDismiss = { aboutDialogOpen = false }
+        )
     }
 
     if (catalogDialogOpen) {
@@ -781,6 +880,7 @@ private fun ShoppingScreen(
 @Composable
 private fun UpdateBanner(
     updateInfo: AppUpdateInfo,
+    downloading: Boolean,
     onDownload: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -799,8 +899,8 @@ private fun UpdateBanner(
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = onDownload) {
-                Text("Скачать")
+            TextButton(onClick = onDownload, enabled = !downloading) {
+                Text(if (downloading) "Скачиваем…" else "Скачать")
             }
             TextButton(onClick = onDismiss) {
                 Text("Скрыть")
@@ -1828,12 +1928,17 @@ private fun DiagnosticsEndpointLine(status: DiagnosticsEndpointStatus) {
 }
 
 @Composable
-private fun AboutDialog(updateRepository: UpdateRepository, onDismiss: () -> Unit) {
+private fun AboutDialog(
+    updateRepository: UpdateRepository,
+    downloading: Boolean,
+    onDownload: (AppUpdateInfo) -> Unit,
+    onDismiss: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val projectUrl = "https://github.com/shurshick/shopping-list"
     var updateStatus by remember { mutableStateOf("") }
-    var updateUrl by remember { mutableStateOf<String?>(null) }
+    var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1856,18 +1961,18 @@ private fun AboutDialog(updateRepository: UpdateRepository, onDismiss: () -> Uni
                         scope.launch {
                             isCheckingUpdate = true
                             updateStatus = "Проверяем обновление..."
-                            updateUrl = null
-                            val result = updateRepository.checkForUpdate(force = true)
+                            updateInfo = null
+                            val result = updateRepository.checkForUpdate(manual = true)
                             isCheckingUpdate = false
                             if (result == null) {
                                 updateStatus = ""
                             } else {
                                 updateStatus = "Доступна новая версия ${result.latestVersion}."
-                                updateUrl = result.apkDownloadUrl
+                                updateInfo = result
                             }
                         }
                     },
-                    enabled = !isCheckingUpdate,
+                    enabled = !isCheckingUpdate && !downloading,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(if (isCheckingUpdate) "Проверка..." else "Проверить обновление")
@@ -1875,18 +1980,13 @@ private fun AboutDialog(updateRepository: UpdateRepository, onDismiss: () -> Uni
                 if (updateStatus.isNotBlank()) {
                     Text(updateStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                updateUrl?.let { apkUrl ->
+                updateInfo?.let { update ->
                     Button(
-                        onClick = {
-                            scope.launch {
-                                installApkUpdate(context, apkUrl) { message ->
-                                    updateStatus = message
-                                }
-                            }
-                        },
+                        onClick = { onDownload(update) },
+                        enabled = !downloading,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Скачать обновление")
+                        Text(if (downloading) "Скачиваем обновление…" else "Скачать обновление")
                     }
                 }
             }
@@ -1958,46 +2058,4 @@ private fun CatalogDialog(
             Button(onClick = onDismiss) { Text("Готово") }
         }
     )
-}
-
-private suspend fun installApkUpdate(context: Context, apkUrl: String, onStatus: (String) -> Unit) {
-    if (apkUrl.isBlank()) {
-        onStatus("Файл обновления не найден")
-        return
-    }
-    runCatching {
-        onStatus("Скачиваем обновление")
-        val apkFile = withContext(Dispatchers.IO) {
-            val connection = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10_000
-                readTimeout = 30_000
-                requestMethod = "GET"
-            }
-            try {
-                if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
-                val outputDir = File(context.cacheDir, "updates").also { it.mkdirs() }
-                val outputFile = File(outputDir, "shopping-list-update.apk")
-                connection.inputStream.use { input ->
-                    outputFile.outputStream().use { output ->
-                        input.copyTo(output)
-                    }
-                }
-                outputFile
-            } finally {
-                connection.disconnect()
-            }
-        }
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${BuildConfig.APPLICATION_ID}.fileprovider",
-            apkFile
-        )
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        context.startActivity(intent)
-    }.onFailure {
-        onStatus("Не удалось открыть обновление")
-    }
 }
