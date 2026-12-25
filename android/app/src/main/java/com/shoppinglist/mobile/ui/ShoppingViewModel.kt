@@ -66,6 +66,7 @@ data class ShoppingUiState(
     val pendingInviteToken: String? = null,
     val productCatalog: List<String> = emptyList(),
     val themeMode: String = "system",
+    val deviceColors: Boolean = false,
     val mergeDuplicateItems: Boolean = false,
     val selectedListId: Int? = null,
     val defaultListId: Int? = null,
@@ -258,6 +259,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun loadInitialState(): ShoppingUiState {
+        appPreferences.migrateTheme()
         val initialToken = tokenStorage.loadToken()
         val initialServerSettings = appPreferences.loadServerSettings()
         if (appPreferences.cachedSessionKey == null) {
@@ -271,6 +273,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             lists = appPreferences.loadCachedLists(),
             productCatalog = productCatalogStorage.load(defaultProducts),
             themeMode = appPreferences.themeMode,
+            deviceColors = appPreferences.deviceColors,
             mergeDuplicateItems = appPreferences.mergeDuplicateItems,
             selectedListId = appPreferences.selectedListId,
             manualOrder = appPreferences.order(appPreferences.selectedListId),
@@ -776,9 +779,14 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun saveThemeMode(themeMode: String) {
-        val safeThemeMode = if (themeMode in listOf("system", "light", "dark", "dynamic")) themeMode else "system"
+        val safeThemeMode = if (themeMode in listOf("system", "light", "dark")) themeMode else "system"
         appPreferences.themeMode = safeThemeMode
         update { copy(themeMode = safeThemeMode) }
+    }
+
+    fun saveDeviceColors(enabled: Boolean) {
+        appPreferences.deviceColors = enabled
+        update { copy(deviceColors = enabled) }
     }
 
     fun setMergeDuplicateItems(value: Boolean) {

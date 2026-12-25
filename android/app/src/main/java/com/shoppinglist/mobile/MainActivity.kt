@@ -119,7 +119,6 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -221,7 +220,7 @@ class MainActivity : ComponentActivity() {
                 else -> isSystemInDarkTheme()
             }
             val colors = when {
-                state.themeMode == "dynamic" && android.os.Build.VERSION.SDK_INT >= 31 ->
+                state.deviceColors && android.os.Build.VERSION.SDK_INT >= 31 ->
                     if (useDarkTheme) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
                 useDarkTheme -> darkColorScheme(primary = Color(0xFFC9B6FF), tertiary = Color(0xFF79DAC0))
                 else -> lightColorScheme(primary = Color(0xFF6042AD), tertiary = Color(0xFF006B56))
@@ -283,6 +282,7 @@ class MainActivity : ComponentActivity() {
                             viewModel::addCatalogProduct,
                             viewModel::removeCatalogProduct,
                             viewModel::saveThemeMode,
+                            viewModel::saveDeviceColors,
                             viewModel::setMergeDuplicateItems,
                             viewModel::keepServerConflict,
                             viewModel::sendLocalConflict,
@@ -502,6 +502,7 @@ private fun ShoppingScreen(
     onAddCatalogProduct: (String) -> Unit,
     onRemoveCatalogProduct: (String) -> Unit,
     onSaveThemeMode: (String) -> Unit,
+    onDeviceColors: (Boolean) -> Unit,
     onMergeDuplicateItems: (Boolean) -> Unit,
     onKeepServerConflict: (String) -> Unit,
     onSendLocalConflict: (String) -> Unit,
@@ -587,6 +588,8 @@ private fun ShoppingScreen(
             serverUrl = state.serverUrl,
             useTestServer = state.useTestServer,
             themeMode = state.themeMode,
+            deviceColors = state.deviceColors,
+            onDeviceColors = onDeviceColors,
             onDismiss = { settingsDialogOpen = false },
             onSaveThemeMode = onSaveThemeMode,
             onOpenDiagnostics = {
@@ -1925,6 +1928,8 @@ private fun SettingsScreen(
     serverUrl: String,
     useTestServer: Boolean,
     themeMode: String,
+    deviceColors: Boolean,
+    onDeviceColors: (Boolean) -> Unit,
     onDismiss: () -> Unit,
     onSaveThemeMode: (String) -> Unit,
     onOpenDiagnostics: () -> Unit,
@@ -1955,23 +1960,27 @@ private fun SettingsScreen(
                 }
                 HorizontalDivider()
                 ListSectionHeader("Оформление")
-                val themes = buildList {
-                    add("system" to "Как в системе")
-                    add("light" to "Светлая")
-                    add("dark" to "Тёмная")
-                    if (android.os.Build.VERSION.SDK_INT >= 31) add("dynamic" to "Цвета устройства")
+                val available = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale
+                val themes = listOf(
+                    Triple("system", "Как в системе", Icons.Default.SettingsBrightness),
+                    Triple("light", "Светлая", Icons.Default.LightMode),
+                    Triple("dark", "Тёмная", Icons.Default.DarkMode)
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    themes.forEachIndexed { index, (mode, label, icon) ->
+                        SegmentedButton(selected = themeMode == mode, onClick = { onSaveThemeMode(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index, themes.size), icon = {}) {
+                            if (available < 330) Icon(icon, contentDescription = label)
+                            else Text(if (index == 0 && available < 440) "Система" else label, maxLines = 1)
+                        }
+                    }
                 }
-                themes.forEach { (mode, label) ->
-                    DropdownMenuItem(text = { Text(label) }, onClick = { onSaveThemeMode(mode) },
-                        leadingIcon = {
-                            Icon(when (mode) {
-                                "light" -> Icons.Default.LightMode
-                                "dark" -> Icons.Default.DarkMode
-                                "dynamic" -> Icons.Default.Palette
-                                else -> Icons.Default.SettingsBrightness
-                            }, null)
-                        },
-                        trailingIcon = { if (themeMode == mode) Icon(Icons.Default.CheckCircle, "Выбрано", tint = MaterialTheme.colorScheme.primary) })
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    Row(Modifier.fillMaxWidth().toggleable(deviceColors, role = Role.Switch, onValueChange = onDeviceColors)
+                        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Цвета устройства", modifier = Modifier.weight(1f).padding(end = 12.dp))
+                        Switch(checked = deviceColors, onCheckedChange = null)
+                    }
                 }
                 HorizontalDivider()
                 val context = LocalContext.current

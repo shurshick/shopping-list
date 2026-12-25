@@ -49,6 +49,17 @@ class AppPreferences(context: Context, private val gson: Gson) {
         serverUrl = normalized.effectiveServerUrl
     }
 
+    // Until 1.7.3 the dynamic palette also implied system brightness.
+    fun migrateTheme() {
+        if (themeMode == "dynamic") {
+            preferences.edit().putString("themeMode", "system").putBoolean("deviceColors", true).apply()
+        }
+    }
+
+    var deviceColors: Boolean
+        get() = preferences.getBoolean("deviceColors", false)
+        set(value) { preferences.edit().putBoolean("deviceColors", value).apply() }
+
     var themeMode: String
         get() = preferences.getString("themeMode", "system") ?: "system"
         set(value) {
