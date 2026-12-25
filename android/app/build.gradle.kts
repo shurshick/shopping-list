@@ -35,8 +35,8 @@ android {
         applicationId = "com.shoppinglist.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 39
-        versionName = "1.5.6"
+        versionCode = 40
+        versionName = "1.5.7"
     }
 
     buildTypes {

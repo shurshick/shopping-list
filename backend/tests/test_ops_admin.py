@@ -196,6 +196,18 @@ def test_restore_list_returns_it_to_sync(client):
     assert [item["name"] for item in sync["lists"]] == ["restore me"]
 
 
+def test_archived_invite_page_unavailable_until_restore(client):
+    headers = auth(setup_admin(client))
+    list_id = client.post("/lists", json={"name": "Saturday"}, headers=headers).json()["id"]
+    invite = client.post(f"/lists/{list_id}/invite", headers=headers).json()
+    path = "/join/" + invite["token"]
+    assert client.get(path).status_code == 200
+    client.post(f"/admin/lists/{list_id}/archive", headers=headers)
+    assert client.get(path).status_code == 404
+    client.post(f"/admin/lists/{list_id}/restore", headers=headers)
+    assert client.get(path).status_code == 200
+
+
 def test_admin_can_open_admin_invites(client):
     admin_token = setup_admin(client)
     list_id = client.post("/lists", json={"name": "invite list"}, headers=auth(admin_token)).json()["id"]
@@ -288,7 +300,7 @@ def test_metrics_contains_counts_and_no_email(client):
     response = client.get("/metrics")
 
     assert response.status_code == 200
-    assert response.json()["version"] == "1.5.5"
+    assert response.json()["version"] == "1.5.7"
     assert "users_total" in response.json()
     assert "metrics@example.com" not in response.text
 
@@ -341,6 +353,7 @@ def test_admin_page_links_new_ops_sections(client):
     assert response.status_code == 200
     assert 'data-admin-view="home"' in response.text
     assert 'class="toolbar admin-nav"' in response.text
+    assert response.text.index("</form>") < response.text.index('id="clear-token"')
     assert "Поиск по email" in response.text
     assert 'data-admin-view="users"' in response.text
     assert 'data-admin-view="lists"' in response.text
@@ -359,3 +372,15 @@ def test_admin_page_does_not_break_script_with_embedded_script_tags(client):
     assert response.status_code == 200
     assert '<script type="application/json"' not in response.text
     assert response.text.count("</script>") == 1
+
+
+def test_admin_script_parses(client):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        import pytest
+        pytest.skip("Node.js is required for JavaScript syntax checking")
+    script = client.get("/admin").text.split("<script>", 1)[1].split("</script>", 1)[0]
+    subprocess.run([node, "--check"], input=script.encode("utf-8"), check=True)

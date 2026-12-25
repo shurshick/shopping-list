@@ -10,6 +10,28 @@ import java.io.IOException
 
 class ReplayQueueTest {
     @Test
+    fun undoHoldsOnlyThisDeleteAndLaterChangesInItsList() {
+        val first = PendingOperation("delete_item", "first", 1, 42)
+        val held = PendingOperation("delete_item", "undo", 1, 43)
+        val clear = PendingOperation("clear_list", "clear", 1)
+        val other = PendingOperation("clear_list", "other", 2)
+        val queue = listOf(first, held, clear, other)
+        assertEquals(listOf(first, other), queue.readyForReplay("undo"))
+        assertEquals(queue, queue.readyForReplay(null))
+        assertEquals(listOf(first, clear, other), (queue - held).readyForReplay(null))
+    }
+
+    @Test
+    fun createResponseRebindsEditsAndDeletionWithoutReplacingTheirIds() {
+        val create = PendingOperation("create_item", "add", 1, -1)
+        val edit = PendingOperation("update_item", "edit", 1, -1, isChecked = true)
+        val delete = PendingOperation("delete_item", "remove", 1, -1)
+        val item = com.shoppinglist.mobile.data.ShoppingItemDto(42, "Milk", "", false, "server")
+        val pending = listOf(create, edit, delete).afterItemAck(create, item)
+        assertEquals(listOf(edit, delete).map { it.copy(itemId = 42, baseUpdatedAt = "server") }, pending)
+    }
+
+    @Test
     fun missingItemDoesNotBlockAnotherListOrRemoveNewChanges() = runBlocking {
         val missing = PendingOperation("update_item", "missing", listId = 1, itemId = 10)
         val following = PendingOperation("clear_list", "following", listId = 1)

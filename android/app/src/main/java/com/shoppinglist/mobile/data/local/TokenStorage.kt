@@ -15,7 +15,7 @@ interface SessionTokenStore {
 
 class TokenStorage(context: Context) : SessionTokenStore {
     private val legacyPreferences = context.getSharedPreferences("shopping-list", Context.MODE_PRIVATE)
-    private val securePreferences = createSecurePreferences(context)
+    private val securePreferences by lazy { createSecurePreferences(context) }
     @Volatile
     override var sessionVersion: Long = 0
         private set

@@ -124,7 +124,7 @@ interface ShoppingApi {
         @Header("X-Client-Operation-Id") clientOperationId: String? = null,
         @Path("itemId") itemId: Int,
         @Body request: ItemUpdate
-    )
+    ): ShoppingItemDto
 
     @DELETE("items/{itemId}")
     suspend fun deleteItem(

@@ -45,7 +45,7 @@ from ..setup import get_server_settings
 from ..time_utils import utc_now
 
 
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.5.7"
 
 router = APIRouter()
 
@@ -254,7 +254,9 @@ def render_admin_page() -> str:
           .message.ok {{ background: #1d3a2a; border-color: #37664a; color: var(--success); }}
           .hidden {{ display: none; }}
           code {{ background: var(--surface-highest); padding: 2px 5px; border-radius: 4px; }}
-          @media (max-width: 900px) {{
+          .shortcut {{ display: block; text-align: left; background: var(--surface); color: var(--text); white-space: normal; }}
+          .shortcut:hover, .shortcut:focus-visible {{ border-color: var(--primary); background: var(--primary-container); }}
+          @media (max-width: 1060px) {{
             .admin-nav {{ grid-template-columns: repeat(4, minmax(120px, 1fr)); }}
             .filters {{ grid-template-columns: 1fr 1fr; }}
           }}
@@ -276,8 +278,11 @@ def render_admin_page() -> str:
             .admin-table thead {{ display: none; }}
             .admin-table tbody, .admin-table tr, .admin-table td {{ display: block; width: 100%; }}
             .admin-table tr {{ margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--outline); border-radius: 8px; background: var(--surface); }}
-            .admin-table td {{ display: grid; grid-template-columns: minmax(108px, 38%) 1fr; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--outline); }}
+            .admin-table td {{ display: grid; grid-template-columns: minmax(108px, 38%) minmax(0, 1fr); gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--outline); }}
             .admin-table td:last-child {{ border-bottom: 0; }}
+            .admin-table td[colspan] {{ display: block; }}
+            .admin-table td[colspan]::before {{ display: none; }}
+            .admin-actions {{ min-width: 0; }}
             .admin-table td::before {{ content: attr(data-label); color: var(--muted); font-size: 12px; font-weight: 700; text-transform: uppercase; }}
             .admin-actions {{ flex-wrap: wrap; }}
           }}
@@ -305,9 +310,9 @@ def render_admin_page() -> str:
               <input id="password" type="password" autocomplete="current-password" required />
               <div class="actions">
                 <button type="submit">Войти</button>
-                <button type="button" class="secondary" id="clear-token">Выйти</button>
               </div>
             </form>
+            <button type="button" class="secondary" id="clear-token">Выйти</button>
           </section>
 
           <section id="status-section" class="hidden">
@@ -377,6 +382,19 @@ def render_admin_page() -> str:
               .replaceAll("'", "&#039;");
           }}
 
+          let viewRevision = 0;
+          function signOut(text, kind) {{
+            viewRevision++;
+            localStorage.removeItem(tokenKey);
+            form.reset();
+            document.body.classList.remove("authenticated");
+            statusSection.classList.add("hidden");
+            opsSection.classList.add("hidden");
+            statusGrid.replaceChildren();
+            opsPanel.replaceChildren();
+            showMessage(text, kind);
+          }}
+
           async function adminFetch(path, options = {{}}) {{
             const token = localStorage.getItem(tokenKey);
             if (!token) {{
@@ -390,6 +408,10 @@ def render_admin_page() -> str:
                 ...(options.headers || {{}}),
               }},
             }});
+            if (response.status === 401 && token === localStorage.getItem(tokenKey)) {{
+              signOut("Срок входа истёк. Войдите снова.", "error");
+              throw new Error("Срок входа истёк. Войдите снова.");
+            }}
             if (!response.ok) {{
               const text = await response.text();
               throw new Error(text || `Ошибка ${{response.status}}`);
@@ -418,15 +440,18 @@ def render_admin_page() -> str:
 
           function renderHome() {{
             opsPanel.innerHTML = `
-              <h3>Главная</h3>
-              <p>Выберите раздел в навигации выше. Все действия выполняются от имени администратора, без передачи паролей в URL.</p>
+              <h3>Разделы</h3>
               <div class="grid">
-                ${{card("Пользователи", "учётные записи", true)}}
-                ${{card("Списки", "архивирование и детали", true)}}
-                ${{card("Приглашения", "просмотр и отзыв", true)}}
-                ${{card("Система", "миграции и uptime", true)}}
-                ${{card("Логи", "последние события", true)}}
-                ${{card("Диагностика", "безопасная сводка", true)}}
+                ${{[
+                  ["users", "Пользователи", "Доступ и пароли"],
+                  ["lists", "Списки", "Участники и архив"],
+                  ["invites", "Приглашения", "Сроки и отзыв ссылок"],
+                  ["system", "Система", "База данных и миграции"],
+                  ["logs", "Логи", "События сервера"],
+                  ["diagnostics", "Диагностика", "Сводка и отчёт"]
+                ].map(([view, title, detail]) => `<button class="card small shortcut" data-shortcut="${{view}}">
+                  <span class="value">${{title}}</span><br><span class="label">${{detail}}</span>
+                </button>`).join("")}}
               </div>`;
           }}
 
@@ -559,15 +584,15 @@ def render_admin_page() -> str:
             opsPanel.innerHTML = `
               <h3>Система</h3>
               <div class="grid">
-                ${{card("Backend version", data.version, true)}}
+                ${{card("Версия сервера", data.version, true)}}
                 ${{card("База данных", data.database === "ok" ? '<span class="badge ok">доступна</span>' : '<span class="badge error">ошибка</span>', true, true)}}
-                ${{card("Current revision", migration.current || "нет данных", true)}}
-                ${{card("Head revision", migration.head || "нет данных", true)}}
-                ${{card("Migration status", `<span class="badge ${{migration.status === "up-to-date" ? "ok" : "warn"}}">${{escapeHtml(migration.status || "unknown")}}</span>`, true, true)}}
-                ${{card("Uptime", `${{data.uptime_seconds}} сек.`, true)}}
-                ${{card("Server time", formatDate(data.server_time), true)}}
+                ${{card("Текущая миграция", migration.current || "нет данных", true)}}
+                ${{card("Последняя миграция", migration.head || "нет данных", true)}}
+                ${{card("Состояние миграций", `<span class="badge ${{migration.status === "up-to-date" ? "ok" : "warn"}}">${{escapeHtml(migration.status || "unknown")}}</span>`, true, true)}}
+                ${{card("Время работы", `${{data.uptime_seconds}} сек.`, true)}}
+                ${{card("Время сервера", formatDate(data.server_time), true)}}
                 ${{card("Регистрация", data.registration_enabled ? '<span class="badge ok">разрешена</span>' : '<span class="badge warn">отключена</span>', true, true)}}
-                ${{card("Rate limit", data.rate_limit || "нет данных", true)}}
+                ${{card("Лимит запросов", data.rate_limit || "нет данных", true)}}
                 ${{card("Окружение", data.environment || "production", true)}}
               </div>`;
           }}
@@ -614,15 +639,15 @@ def render_admin_page() -> str:
                 <button type="button" class="secondary" data-copy-report="diagnostics">Скопировать диагностику</button>
               </div>
               <div class="grid">
-                ${{card("Backend version", data.version, true)}}
-                ${{card("DB status", data.health?.database || "нет данных", true)}}
-                ${{card("Migration", data.migration?.status || "нет данных", true)}}
-                ${{card("Uptime", `${{data.uptime_seconds}} сек.`, true)}}
-                ${{card("Users", data.counts?.users ?? 0)}}
-                ${{card("Lists", data.counts?.lists ?? 0)}}
-                ${{card("Items", data.counts?.items ?? 0)}}
-                ${{card("Invites", data.counts?.invites ?? 0)}}
-                ${{card("Client operations", data.counts?.client_operations ?? 0)}}
+                ${{card("Версия сервера", data.version, true)}}
+                ${{card("База данных", data.health?.database || "нет данных", true)}}
+                ${{card("Миграции", data.migration?.status || "нет данных", true)}}
+                ${{card("Время работы", `${{data.uptime_seconds}} сек.`, true)}}
+                ${{card("Пользователи", data.counts?.users ?? 0)}}
+                ${{card("Списки", data.counts?.lists ?? 0)}}
+                ${{card("Товары", data.counts?.items ?? 0)}}
+                ${{card("Приглашения", data.counts?.invites ?? 0)}}
+                ${{card("Операции клиентов", data.counts?.client_operations ?? 0)}}
               </div>
               <h4>Последние события</h4>
               <pre>${{escapeHtml(JSON.stringify(data.last_events || [], null, 2))}}</pre>
@@ -630,17 +655,17 @@ def render_admin_page() -> str:
           }}
 
           async function loadAdminView(view, filters = {{}}) {{
+            const revision = ++viewRevision;
+            setActiveView(view);
+            if (view === "home") return renderHome();
+            const render = {{ users: renderUsers, lists: renderLists, invites: renderInvites,
+              system: renderSystem, logs: renderLogs, diagnostics: renderDiagnostics }}[view];
+            opsPanel.innerHTML = "<p>Загрузка...</p>";
             try {{
-              setActiveView(view);
-              opsPanel.innerHTML = "<p>Загрузка...</p>";
-              if (view === "home") renderHome();
-              if (view === "users") renderUsers(await adminFetch("/admin/users" + buildQuery(filters)), filters);
-              if (view === "lists") renderLists(await adminFetch("/admin/lists" + buildQuery(filters)), filters);
-              if (view === "invites") renderInvites(await adminFetch("/admin/invites" + buildQuery(filters)), filters);
-              if (view === "system") renderSystem(await adminFetch("/admin/system"));
-              if (view === "logs") renderLogs(await adminFetch("/admin/logs" + buildQuery(filters)), filters);
-              if (view === "diagnostics") renderDiagnostics(await adminFetch("/admin/diagnostics"));
+              const data = await adminFetch("/admin/" + view + buildQuery(filters));
+              if (revision === viewRevision) render(data, filters);
             }} catch (error) {{
+              if (revision !== viewRevision) return;
               showMessage(error.message, "error");
               opsPanel.innerHTML = "<p>Не удалось загрузить раздел.</p>";
             }}
@@ -678,20 +703,19 @@ def render_admin_page() -> str:
             }}
             const response = await fetch("/admin/status", {{
               headers: {{ Authorization: `Bearer ${{token}}` }},
-            }});
+            }}).catch(() => null);
+            if (token !== localStorage.getItem(tokenKey)) return;
+            if (!response) return showMessage("Нет связи с сервером.", "error");
             if (response.status === 401 || response.status === 403) {{
-              localStorage.removeItem(tokenKey);
-              document.body.classList.remove("authenticated");
-              statusSection.classList.add("hidden");
-              opsSection.classList.add("hidden");
-              showMessage("Нужно войти под администратором.", "error");
-              return;
+              return signOut("Нужно войти под администратором.", "error");
             }}
             if (!response.ok) {{
               showMessage("Не удалось получить статус сервера.", "error");
               return;
             }}
-            renderStatus(await response.json());
+            const status = await response.json();
+            if (token !== localStorage.getItem(tokenKey)) return;
+            renderStatus(status);
             document.body.classList.add("authenticated");
             opsSection.classList.remove("hidden");
             showMessage("Статус обновлён.", "ok");
@@ -707,12 +731,14 @@ def render_admin_page() -> str:
                 email: document.querySelector("#email").value,
                 password: document.querySelector("#password").value,
               }}),
-            }});
+            }}).catch(() => null);
+            if (!response) return showMessage("Нет связи с сервером.", "error");
             if (!response.ok) {{
               showMessage("Неверный email или пароль.", "error");
               return;
             }}
             const data = await response.json();
+            form.reset();
             localStorage.setItem(tokenKey, data.access_token);
             await loadStatus();
             renderHome();
@@ -726,6 +752,7 @@ def render_admin_page() -> str:
           opsPanel.addEventListener("click", async (event) => {{
             const button = event.target.closest("button");
             if (!button) return;
+            if (button.dataset.shortcut) return loadAdminView(button.dataset.shortcut);
             try {{
               if (button.dataset.filterAction === "users") {{
                 await loadAdminView("users", {{
@@ -824,11 +851,7 @@ def render_admin_page() -> str:
             await loadStatus();
           }});
           clearTokenButton.addEventListener("click", () => {{
-            localStorage.removeItem(tokenKey);
-            document.body.classList.remove("authenticated");
-            statusSection.classList.add("hidden");
-            opsSection.classList.add("hidden");
-            showMessage("Вы вышли из админ-панели.", "ok");
+            signOut("Вы вышли из админ-панели.", "ok");
           }});
 
           loadStatus().then(() => {{
@@ -1348,8 +1371,10 @@ def join_page(token: str, db: Session = Depends(get_db)):
     if invite is None or invite.used_at is not None or invite.revoked_at is not None or invite_is_expired(invite):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Приглашение не найдено")
     shopping_list = db.get(ShoppingList, invite.list_id)
+    if shopping_list is None or shopping_list.archived_at is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Приглашение не найдено")
     app_url = f"shoppinglist://join/{escape(token)}"
-    list_name = escape(shopping_list.name if shopping_list else "списку покупок")
+    list_name = escape(shopping_list.name)
     return f"""
     <!doctype html>
     <html lang="ru">

@@ -36,6 +36,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import retrofit2.HttpException
@@ -44,6 +46,7 @@ import java.io.IOException
 import java.util.UUID
 
 data class ShoppingUiState(
+    val restoringSession: Boolean = false,
     val token: String? = null,
     val serverUrl: String = "",
     val useTestServer: Boolean = false,
@@ -119,7 +122,9 @@ internal data class PendingOperation(
 
 private data class DeletedItemSnapshot(
     val listId: Int,
-    val item: ShoppingItemDto
+    val item: ShoppingItemDto,
+    val operationId: String? = null,
+    val position: Int = 0
 )
 
 private fun cachedSessionKey(serverUrl: String, token: String): String? {
@@ -140,6 +145,20 @@ internal fun isRejectedQueueOperation(error: Throwable): Boolean {
     return error is IllegalArgumentException || (error is HttpException && error.code() in setOf(400, 404, 409, 410, 422))
 }
 
+internal fun List<PendingOperation>.readyForReplay(undoId: String?): List<PendingOperation> {
+    if (undoId == null) return this
+    val held = firstOrNull { it.clientOperationId == undoId } ?: return this
+    val index = indexOf(held)
+    return filterIndexed { i, op -> i < index || op.listId != held.listId }
+}
+
+internal fun List<PendingOperation>.afterItemAck(sent: PendingOperation, item: ShoppingItemDto) =
+    filterNot { it == sent }.map {
+        if (it.listId == sent.listId && it.itemId == sent.itemId)
+            it.copy(itemId = item.id, baseUpdatedAt = item.updated_at)
+        else it
+    }
+
 internal suspend fun replayQueue(
     operations: List<PendingOperation>,
     isPending: (PendingOperation) -> Boolean,
@@ -152,7 +171,12 @@ internal suspend fun replayQueue(
     val blockedLists = mutableSetOf<Int>()
     val updatedItems = mutableSetOf<Int>()
     for (operation in operations) {
-        if (!isPending(operation) || operation.listId in blockedLists) continue
+        if (operation.listId in blockedLists) continue
+        if (!isPending(operation)) {
+            // An earlier response may have remapped a temporary ID. Replay the new snapshot in order.
+            operation.listId?.let { blockedLists += it }
+            continue
+        }
         val conflict = if (operation.itemId in updatedItems) null else findConflict(operation)
         if (conflict != null) {
             conflicts += conflict
@@ -205,16 +229,22 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         "Чай",
         "Кофе"
     )
-    private var pendingOperations = loadPendingOperations()
+    private var pendingOperations = emptyList<PendingOperation>()
     private val syncMutex = Mutex()
     private var localListsRevision = 0L
     private var lastDeletedItem: DeletedItemSnapshot? = null
     private var undoDeleteJob: Job? = null
     private var shouldPreferDefaultList = true
-    private val initialToken = tokenStorage.loadToken()
-    private val initialServerSettings = appPreferences.loadServerSettings()
-    private val _state = MutableStateFlow(
-        ShoppingUiState(
+    private val _state = MutableStateFlow(ShoppingUiState(restoringSession = true))
+    val state: StateFlow<ShoppingUiState> = _state.asStateFlow()
+
+    private fun loadInitialState(): ShoppingUiState {
+        val initialToken = tokenStorage.loadToken()
+        val initialServerSettings = appPreferences.loadServerSettings()
+        if (appPreferences.cachedSessionKey == null) {
+            initialToken?.let { appPreferences.cachedSessionKey = cachedSessionKey(initialServerSettings.effectiveServerUrl, it) }
+        }
+        return ShoppingUiState(
             token = initialToken,
             serverUrl = initialServerSettings.effectiveServerUrl,
             useTestServer = initialServerSettings.useTestServer,
@@ -225,21 +255,17 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             mergeDuplicateItems = appPreferences.mergeDuplicateItems,
             selectedListId = appPreferences.selectedListId,
             defaultListId = appPreferences.defaultListId,
-            pendingOperationCount = pendingOperations.size,
             lastSuccessfulSync = appPreferences.lastSuccessfulSync,
             lastSyncAttemptAt = appPreferences.lastSyncAttemptAt,
             lastSyncError = appPreferences.lastSyncError
         )
-    )
-    val state: StateFlow<ShoppingUiState> = _state.asStateFlow()
+    }
 
-    init {
-        if (appPreferences.cachedSessionKey == null) {
-            initialToken?.let { appPreferences.cachedSessionKey = cachedSessionKey(initialServerSettings.effectiveServerUrl, it) }
-        }
-        if (_state.value.token != null) {
-            sync()
-        }
+    private val restoreSession = viewModelScope.launch {
+        val (initial, queue) = withContext(Dispatchers.IO) { loadInitialState() to loadPendingOperations() }
+        pendingOperations = queue
+        _state.value = initial.copy(pendingOperationCount = queue.size)
+        if (initial.token != null) sync()
     }
 
     fun setServerUrl(value: String) {
@@ -465,7 +491,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun createItem(name: String, quantity: String, mergeDuplicate: Boolean) = viewModelScope.launch {
-        val token = _state.value.token ?: return@launch
+        if (_state.value.token == null) return@launch
         val listId = _state.value.selectedListId ?: return@launch
         val normalizedName = normalizeFastInput(name) ?: return@launch
         val normalizedQuantity = quantity.trim()
@@ -478,96 +504,37 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
                 ?.items
                 ?.firstOrNull { it.name.equals(normalizedName, ignoreCase = true) }
             if (existingItem != null) {
-                mergeIntoExistingItem(token, listId, existingItem, normalizedQuantity)
+                mergeIntoExistingItem(existingItem, normalizedQuantity)
                 return@launch
             }
         }
         val tempItem = ShoppingItemDto(nextTempId(), normalizedName, normalizedQuantity, false, localTimestamp())
-        val operationId = newOperationId()
         applyLocalItem(listId, tempItem)
-        runOnlineThenSync(
-            online = {
-                api().createItem(
-                    authorization = "Bearer $token",
-                    clientOperationId = operationId,
-                    listId = listId,
-                    request = ItemCreate(
-                        name = normalizedName,
-                        quantity = normalizedQuantity,
-                        is_checked = false,
-                        client_operation_id = operationId,
-                        temp_id = tempItem.id.toString()
-                    )
-                )
-            },
-            offline = {
-                enqueue(PendingOperation("create_item", clientOperationId = operationId, listId = listId, itemId = tempItem.id, tempId = tempItem.id.toString(), name = normalizedName, quantity = normalizedQuantity, isChecked = false))
-                setOfflineMessage("Товар сохранён на телефоне и отправится при синхронизации")
-            }
-        )
+        submit(PendingOperation("create_item", listId = listId, itemId = tempItem.id,
+            tempId = tempItem.id.toString(), name = normalizedName, quantity = normalizedQuantity, isChecked = false))
     }
 
-    fun toggleItem(itemId: Int, checked: Boolean) = viewModelScope.launch {
-        val token = _state.value.token ?: return@launch
-        val listId = findListIdForItem(itemId) ?: return@launch
-        val baseUpdatedAt = findItemSnapshot(itemId)?.item?.updated_at
-        applyLocalItemUpdate(itemId, isChecked = checked)
-        if (itemId < 0) {
-            updateQueuedCreatedItem(itemId, isChecked = checked)
-            return@launch
-        }
-        val operationId = newOperationId()
-        runOnlineThenSync(
-            online = {
-                api().updateItem(
-                    authorization = "Bearer $token",
-                    clientOperationId = operationId,
-                    itemId = itemId,
-                    request = ItemUpdate(is_checked = checked)
-                )
-            },
-            offline = {
-                enqueue(PendingOperation("update_item", clientOperationId = operationId, listId = listId, itemId = itemId, isChecked = checked, baseUpdatedAt = baseUpdatedAt))
-                setOfflineMessage("Изменение сохранено и отправится при синхронизации")
-            }
-        )
+    fun toggleItem(itemId: Int, checked: Boolean) {
+        changeItem(itemId, checked = checked)
     }
 
-    private fun mergeIntoExistingItem(token: String, listId: Int, existingItem: ShoppingItemDto, quantity: String) {
+    private fun mergeIntoExistingItem(existingItem: ShoppingItemDto, quantity: String) {
         val nextQuantity = mergeQuantities(existingItem.quantity, quantity)
         if (!validateInput(nextQuantity, 80, "Количество", allowEmpty = true)) return
-        val operationId = newOperationId()
-        applyLocalItemUpdate(existingItem.id, quantity = nextQuantity, isChecked = false)
-        if (existingItem.id < 0) {
-            updateQueuedCreatedItem(existingItem.id, quantity = nextQuantity, isChecked = false)
-            return
-        }
-        viewModelScope.launch {
-            runOnlineThenSync(
-                online = {
-                    api().updateItem(
-                        authorization = "Bearer $token",
-                        clientOperationId = operationId,
-                        itemId = existingItem.id,
-                        request = ItemUpdate(quantity = nextQuantity, is_checked = false)
-                    )
-                },
-                offline = {
-                    enqueue(
-                        PendingOperation(
-                            "update_item",
-                            clientOperationId = operationId,
-                            listId = listId,
-                            itemId = existingItem.id,
-                            quantity = nextQuantity,
-                            isChecked = false,
-                            baseUpdatedAt = existingItem.updated_at
-                        )
-                    )
-                    setOfflineMessage("Количество будет обновлено при синхронизации")
-                }
-            )
-        }
+        changeItem(existingItem.id, quantity = nextQuantity, checked = false)
+    }
+
+    private fun changeItem(itemId: Int, name: String? = null, quantity: String? = null, checked: Boolean? = null) {
+        if (_state.value.token == null) return
+        val snapshot = findItemSnapshot(itemId) ?: return
+        applyLocalItemUpdate(itemId, name, quantity, checked)
+        submit(PendingOperation("update_item", listId = snapshot.listId, itemId = itemId,
+            name = name, quantity = quantity, isChecked = checked, baseUpdatedAt = snapshot.item.updated_at))
+    }
+
+    private fun submit(operation: PendingOperation) {
+        enqueue(operation)
+        sync()
     }
 
     fun shareList(email: String) = viewModelScope.launch {
@@ -607,25 +574,11 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun renameSelectedList(name: String) = viewModelScope.launch {
-        val token = _state.value.token ?: return@launch
+        if (_state.value.token == null) return@launch
         val listId = _state.value.selectedListId ?: return@launch
         if (!validateInput(name, 120, "Название списка")) return@launch
         updateLists { lists -> lists.map { if (it.id == listId) it.copy(name = name, updated_at = localTimestamp()) else it } }
-        val operationId = newOperationId()
-        runOnlineThenSync(
-            online = {
-                api().updateList(
-                    authorization = "Bearer $token",
-                    clientOperationId = operationId,
-                    listId = listId,
-                    request = ListUpdate(name)
-                )
-            },
-            offline = {
-                enqueue(PendingOperation("rename_list", clientOperationId = operationId, listId = listId, name = name))
-                setOfflineMessage("Переименование отправится при синхронизации")
-            }
-        )
+        submit(PendingOperation("rename_list", listId = listId, name = name))
     }
 
     fun copySelectedList() = viewModelScope.launch {
@@ -651,166 +604,78 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun clearSelectedList() = viewModelScope.launch {
-        val token = _state.value.token ?: return@launch
+        if (_state.value.token == null) return@launch
         val listId = _state.value.selectedListId ?: return@launch
         updateLists { lists -> lists.map { if (it.id == listId) it.copy(items = emptyList(), updated_at = localTimestamp()) else it } }
-        val operationId = newOperationId()
-        runOnlineThenSync(
-            online = { api().clearList("Bearer $token", operationId, listId) },
-            offline = {
-                enqueue(PendingOperation("clear_list", clientOperationId = operationId, listId = listId))
-                setOfflineMessage("Очистка списка отправится при синхронизации")
-            }
-        )
+        submit(PendingOperation("clear_list", listId = listId))
     }
 
     fun clearPurchasedItems() = viewModelScope.launch {
-        val token = _state.value.token ?: return@launch
+        if (_state.value.token == null) return@launch
         val listId = _state.value.selectedListId ?: return@launch
         updateLists { lists ->
             lists.map { list ->
                 if (list.id == listId) list.copy(items = list.items.filterNot { it.is_checked }, updated_at = localTimestamp()) else list
             }
         }
-        val operationId = newOperationId()
-        runOnlineThenSync(
-            online = { api().clearCheckedItems("Bearer $token", operationId, listId) },
-            offline = {
-                enqueue(PendingOperation("clear_checked", clientOperationId = operationId, listId = listId))
-                setOfflineMessage("Очистка купленных отправится при синхронизации")
-            }
-        )
+        submit(PendingOperation("clear_checked", listId = listId))
     }
 
     fun restorePurchasedItems() = viewModelScope.launch {
-        val token = _state.value.token ?: return@launch
+        if (_state.value.token == null) return@launch
         val listId = _state.value.selectedListId ?: return@launch
         updateLists { lists ->
             lists.map { list ->
                 if (list.id == listId) {
-                    list.copy(items = list.items.map { it.copy(is_checked = false, updated_at = localTimestamp()) }, updated_at = localTimestamp())
+                    list.copy(items = list.items.map { it.copy(is_checked = false) }, updated_at = localTimestamp())
                 } else {
                     list
                 }
             }
         }
-        val operationId = newOperationId()
-        runOnlineThenSync(
-            online = { api().restoreCheckedItems("Bearer $token", operationId, listId) },
-            offline = {
-                enqueue(PendingOperation("restore_checked", clientOperationId = operationId, listId = listId))
-                setOfflineMessage("Купленные товары будут возвращены при синхронизации")
-            }
-        )
+        submit(PendingOperation("restore_checked", listId = listId))
     }
 
     fun updateItem(itemId: Int, name: String, quantity: String) = viewModelScope.launch {
-        val token = _state.value.token ?: return@launch
+        if (_state.value.token == null) return@launch
         if (!validateInput(name, 180, "Товар") ||
             !validateInput(quantity, 80, "Количество", allowEmpty = true)) return@launch
-        val listId = findListIdForItem(itemId) ?: return@launch
-        val baseUpdatedAt = findItemSnapshot(itemId)?.item?.updated_at
-        applyLocalItemUpdate(itemId, name = name, quantity = quantity)
-        if (itemId < 0) {
-            updateQueuedCreatedItem(itemId, name = name, quantity = quantity)
-            return@launch
-        }
-        val operationId = newOperationId()
-        runOnlineThenSync(
-            online = {
-                api().updateItem(
-                    authorization = "Bearer $token",
-                    clientOperationId = operationId,
-                    itemId = itemId,
-                    request = ItemUpdate(name = name, quantity = quantity)
-                )
-            },
-            offline = {
-                enqueue(PendingOperation("update_item", clientOperationId = operationId, listId = listId, itemId = itemId, name = name, quantity = quantity, baseUpdatedAt = baseUpdatedAt))
-                setOfflineMessage("Изменение товара отправится при синхронизации")
-            }
-        )
+        changeItem(itemId, name = name, quantity = quantity)
     }
 
-    fun deleteItem(itemId: Int) = viewModelScope.launch {
-        val token = _state.value.token ?: return@launch
-        val snapshot = findItemSnapshot(itemId) ?: return@launch
-        lastDeletedItem = snapshot
+    fun deleteItem(itemId: Int) {
+        if (_state.value.token == null) return
+        val snapshot = findItemSnapshot(itemId) ?: return
+        val operationId = newOperationId()
+        undoDeleteJob?.cancel()
+        lastDeletedItem = snapshot.copy(operationId = operationId)
+        enqueue(PendingOperation("delete_item", operationId, snapshot.listId, itemId,
+            baseUpdatedAt = snapshot.item.updated_at))
         removeLocalItem(itemId)
-        if (itemId < 0) {
-            pendingOperations = pendingOperations.filterNot { it.itemId == itemId }
-            savePendingOperations()
-            showUndoDelete(message = "Товар удалён", updatePendingCount = true)
-            return@launch
+        update { copy(canUndoDelete = true, message = null) }
+        undoDeleteJob = viewModelScope.launch {
+            delay(5000)
+            lastDeletedItem = null
+            update { copy(canUndoDelete = false) }
+            sync()
         }
-        val operationId = newOperationId()
-        runOnlineThenSync(
-            online = { api().deleteItem("Bearer $token", operationId, itemId) },
-            offline = {
-                enqueue(PendingOperation("delete_item", clientOperationId = operationId, listId = snapshot.listId, itemId = itemId, baseUpdatedAt = snapshot.item.updated_at))
-                showUndoDelete(message = "Товар удалён. Изменение отправится при синхронизации")
-            },
-            keepUndo = true
-        )
     }
 
-    fun undoDeleteItem() = viewModelScope.launch {
-        val deleted = lastDeletedItem ?: return@launch
-        val token = _state.value.token ?: return@launch
+    fun undoDeleteItem() {
+        val deleted = lastDeletedItem ?: return
         undoDeleteJob?.cancel()
         lastDeletedItem = null
-        applyLocalItem(deleted.listId, deleted.item.copy(updated_at = localTimestamp()))
-        pendingOperations = pendingOperations.filterNot { it.type == "delete_item" && it.itemId == deleted.item.id }
+        pendingOperations = pendingOperations.filterNot { it.clientOperationId == deleted.operationId }
         savePendingOperations()
-        if (deleted.item.id < 0) {
-            enqueue(
-                PendingOperation(
-                    "create_item",
-                    clientOperationId = newOperationId(),
-                    listId = deleted.listId,
-                    itemId = deleted.item.id,
-                    tempId = deleted.item.id.toString(),
-                    name = deleted.item.name,
-                    quantity = deleted.item.quantity,
-                    isChecked = deleted.item.is_checked
-                )
-            )
-            update { copy(canUndoDelete = false, message = "Удаление отменено") }
-            return@launch
-        }
-        val restoreOperationId = newOperationId()
-        val restoreTempId = nextTempId()
-        runOnlineThenSync(
-            online = {
-                api().createItem(
-                    authorization = "Bearer $token",
-                    clientOperationId = restoreOperationId,
-                    listId = deleted.listId,
-                    request = ItemCreate(
-                        name = deleted.item.name,
-                        quantity = deleted.item.quantity,
-                        is_checked = deleted.item.is_checked,
-                        client_operation_id = restoreOperationId,
-                        temp_id = restoreTempId.toString()
-                    )
-                )
-            },
-            offline = {
-                enqueue(
-                    PendingOperation(
-                        "create_item",
-                        clientOperationId = restoreOperationId,
-                        listId = deleted.listId,
-                        itemId = restoreTempId,
-                        tempId = restoreTempId.toString(),
-                        name = deleted.item.name,
-                        quantity = deleted.item.quantity,
-                        isChecked = deleted.item.is_checked
-                    )
-                )
-                update { copy(canUndoDelete = false, message = "Удаление отменено. Товар восстановится при синхронизации") }
+        updateLists { lists ->
+            lists.map { list ->
+                if (list.id != deleted.listId) list else list.copy(items = list.items.toMutableList().apply {
+                    add(deleted.position.coerceAtMost(size), deleted.item)
+                })
             }
-        )
+        }
+        update { copy(canUndoDelete = false, pendingOperationCount = pendingOperations.size, message = null) }
+        sync()
     }
 
     fun createInviteLink() = viewModelScope.launch {
@@ -823,6 +688,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun acceptInvite(token: String) = viewModelScope.launch {
+        restoreSession.join()
         val authToken = _state.value.token
         if (authToken == null) {
             _state.value = _state.value.copy(pendingInviteToken = token, message = "Войдите, чтобы присоединиться к списку")
@@ -850,6 +716,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectList(listId: Int) {
+        shouldPreferDefaultList = false
         saveSelectedListId(listId)
         update { copy(selectedListId = listId, selectedMembers = emptyList(), selectedActivity = emptyList(), inviteUrl = "") }
     }
@@ -915,8 +782,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
 
     private suspend fun runOnlineThenSync(
         online: suspend () -> Unit,
-        offline: () -> Unit,
-        keepUndo: Boolean = false
+        offline: () -> Unit
     ) {
         val session = tokenStorage.sessionVersion
         _state.value = _state.value.copy(isLoading = true, message = null)
@@ -924,14 +790,6 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             online()
             if (session != tokenStorage.sessionVersion) return
             sync()
-            if (!keepUndo) {
-                undoDeleteJob?.cancel()
-                lastDeletedItem = null
-            }
-            _state.value = _state.value.copy(canUndoDelete = keepUndo && lastDeletedItem != null)
-            if (keepUndo && lastDeletedItem != null) {
-                startUndoDeleteTimer()
-            }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             if (session != tokenStorage.sessionVersion) return
@@ -995,6 +853,8 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
 
     private fun userFriendlyError(error: Throwable): String {
         return when {
+            error is IOException -> "Нет связи с сервером"
+            isRetryableSyncError(error) -> "Сервер временно недоступен"
             error is HttpException -> when (error.code()) {
                 401 -> "Неверный email или пароль"
                 403 -> "Действие недоступно для этого аккаунта"
@@ -1040,15 +900,17 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             pendingOperations = operations
             savePendingOperations()
         }
-        val serverItems = api.sync("Bearer $token")
+        val ready = operations.readyForReplay(lastDeletedItem?.operationId)
+        if (ready.isEmpty()) return emptyList()
+        val serverItems = if (ready.none { it.baseUpdatedAt != null }) emptyMap() else api.sync("Bearer $token")
             .lists
             .flatMap { it.items }
             .associateBy { it.id }
         return replayQueue(
-            operations = operations,
+            operations = ready,
             isPending = { tokenStorage.sessionVersion == session && it in pendingOperations },
             findConflict = { it.findConflict(serverItems[it.itemId]) },
-            send = { sendQueuedOperation(api, token, it) },
+            send = { sendQueuedOperation(api, token, it, session) },
             rejected = { operation, error ->
                 SyncConflict(
                     clientOperationId = operation.operationId(),
@@ -1070,7 +932,8 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     private suspend fun sendQueuedOperation(
         api: com.shoppinglist.mobile.data.ShoppingApi,
         token: String,
-        operation: PendingOperation
+        operation: PendingOperation,
+        session: Long
     ) {
         when (operation.type) {
             "create_list" -> {
@@ -1086,7 +949,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             }
             "create_item" -> {
                 val listId = requireNotNull(operation.listId)
-                api.createItem(
+                val created = api.createItem(
                     authorization = "Bearer $token",
                     clientOperationId = operation.operationId(),
                     listId = listId,
@@ -1098,15 +961,17 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
                         temp_id = operation.tempId ?: operation.itemId?.toString()
                     )
                 )
+                if (session == tokenStorage.sessionVersion) acknowledgeItem(operation, created)
             }
             "update_item" -> {
                 val itemId = requireNotNull(operation.itemId)
-                api.updateItem(
+                val updated = api.updateItem(
                     authorization = "Bearer $token",
                     clientOperationId = operation.operationId(),
                     itemId = itemId,
                     request = ItemUpdate(name = operation.name, quantity = operation.quantity, is_checked = operation.isChecked)
                 )
+                if (session == tokenStorage.sessionVersion) acknowledgeItem(operation, updated)
             }
             "delete_item" -> {
                 val itemId = requireNotNull(operation.itemId)
@@ -1143,21 +1008,19 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         _state.value = _state.value.copy(pendingOperationCount = pendingOperations.size)
     }
 
-    private fun updateQueuedCreatedItem(itemId: Int, name: String? = null, quantity: String? = null, isChecked: Boolean? = null) {
-        pendingOperations = pendingOperations.map {
-            if (it.type == "create_item" && it.itemId == itemId) {
-                it.copy(
-                    name = name ?: it.name,
-                    quantity = quantity ?: it.quantity,
-                    isChecked = isChecked ?: it.isChecked
-                )
-            } else {
-                it
+    private fun acknowledgeItem(operation: PendingOperation, item: ShoppingItemDto) {
+        pendingOperations = pendingOperations.afterItemAck(operation, item)
+        fun ShoppingItemDto.rebind() = if (id == operation.itemId)
+            copy(id = item.id, updated_at = item.updated_at) else this
+        lastDeletedItem = lastDeletedItem?.let { it.copy(item = it.item.rebind()) }
+        updateLists { lists ->
+            lists.map { list ->
+                if (list.id == operation.listId) list.copy(items = list.items.map { it.rebind() }) else list
             }
         }
-        savePendingOperations()
-        update { copy(pendingOperationCount = pendingOperations.size) }
+        if (pendingOperations.any { it.itemId == item.id && it.clientOperationId != lastDeletedItem?.operationId }) sync()
     }
+
 
     private fun applyLocalItem(listId: Int, item: ShoppingItemDto) {
         updateLists { lists ->
@@ -1180,8 +1043,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
                             item.copy(
                                 name = name ?: item.name,
                                 quantity = quantity ?: item.quantity,
-                                is_checked = isChecked ?: item.is_checked,
-                                updated_at = localTimestamp()
+                                is_checked = isChecked ?: item.is_checked
                             )
                         } else {
                             item
@@ -1205,14 +1067,10 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         _state.value = _state.value.copy(lists = lists)
     }
 
-    private fun findListIdForItem(itemId: Int): Int? {
-        return _state.value.lists.firstOrNull { list -> list.items.any { it.id == itemId } }?.id
-    }
-
     private fun findItemSnapshot(itemId: Int): DeletedItemSnapshot? {
         for (list in _state.value.lists) {
             val item = list.items.firstOrNull { it.id == itemId }
-            if (item != null) return DeletedItemSnapshot(list.id, item)
+            if (item != null) return DeletedItemSnapshot(list.id, item, position = list.items.indexOf(item))
         }
         return null
     }
@@ -1223,26 +1081,6 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
 
     private fun update(block: ShoppingUiState.() -> ShoppingUiState) {
         _state.value = _state.value.block()
-    }
-
-    private fun showUndoDelete(message: String, updatePendingCount: Boolean = false) {
-        update {
-            copy(
-                canUndoDelete = true,
-                pendingOperationCount = if (updatePendingCount) pendingOperations.size else pendingOperationCount,
-                message = message
-            )
-        }
-        startUndoDeleteTimer()
-    }
-
-    private fun startUndoDeleteTimer() {
-        undoDeleteJob?.cancel()
-        undoDeleteJob = viewModelScope.launch {
-            delay(5000)
-            lastDeletedItem = null
-            update { copy(canUndoDelete = false) }
-        }
     }
 
     private fun api() = ApiClient.create(_state.value.serverUrl, tokenStorage)
@@ -1296,6 +1134,9 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         val base = baseUpdatedAt?.takeIf { it.isNotBlank() } ?: return null
         val currentServerItem = serverItem ?: return null
         if (currentServerItem.updated_at == base) return null
+        if (type == "update_item" && (name == null || name == currentServerItem.name) &&
+            (quantity == null || quantity == currentServerItem.quantity) &&
+            (isChecked == null || isChecked == currentServerItem.is_checked)) return null
         return SyncConflict(
             clientOperationId = operationId(),
             itemName = name ?: currentServerItem.name,

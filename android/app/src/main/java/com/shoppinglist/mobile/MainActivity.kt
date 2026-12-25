@@ -24,6 +24,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
@@ -149,7 +155,11 @@ class MainActivity : ComponentActivity() {
             }
             MaterialTheme(colorScheme = if (useDarkTheme) darkColorScheme() else lightColorScheme()) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    if (state.token == null) {
+                    if (state.restoringSession) {
+                        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            androidx.compose.material3.CircularProgressIndicator()
+                        }
+                    } else if (state.token == null) {
                         LoginScreen(
                             state,
                             viewModel::setServerUrl,
@@ -310,6 +320,10 @@ private fun LoginScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.Center
     ) {
@@ -455,13 +469,20 @@ private fun ShoppingScreen(
     }
 
     Scaffold(
+        bottomBar = {
+            if (state.canUndoDelete) {
+                Column(Modifier.navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    DeletedItemUndoCard(onUndo = onUndoDeleteItem)
+                }
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Покупки")
+                        Text("Покупки", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         selectedList?.let {
-                            Text(it.name, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(it.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 },
@@ -627,15 +648,9 @@ private fun ShoppingScreen(
                     )
                 }
 
-                if (state.canUndoDelete) {
-                    item {
-                        DeletedItemUndoCard(onUndo = onUndoDeleteItem)
-                    }
-                }
-
                 if (activeItems.isNotEmpty()) {
                     item { ListSectionHeader("Купить") }
-                    items(activeItems) { item ->
+                    items(activeItems, key = { it.id }) { item ->
                         ShoppingItemRow(
                             item = item,
                             onToggleItem = onToggleItem,
@@ -647,7 +662,7 @@ private fun ShoppingScreen(
 
                 if (purchasedItems.isNotEmpty()) {
                     item { ListSectionHeader("Куплено") }
-                    items(purchasedItems) { item ->
+                    items(purchasedItems, key = { it.id }) { item ->
                         ShoppingItemRow(
                             item = item,
                             onToggleItem = onToggleItem,
@@ -1006,7 +1021,7 @@ private fun SyncStatusCard(
         else -> "Синхронизировано"
     }
     val detailText = if (pendingOperationCount > 0) {
-        "$pendingOperationCount действий"
+        "В очереди: $pendingOperationCount"
     } else {
         lastSuccessfulSync?.let { formatDateTime(it) }
     }
@@ -1058,19 +1073,17 @@ private fun ShoppingItemRow(
                 onCheckedChange = { checked -> onToggleItem(item.id, checked) },
                 modifier = Modifier.size(40.dp)
             )
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).clickable { onEditItem(item) }.padding(vertical = 6.dp)) {
                 Text(
                     text = item.name,
                     style = MaterialTheme.typography.titleSmall,
-                    textDecoration = if (item.is_checked) TextDecoration.LineThrough else TextDecoration.None,
-                    modifier = Modifier.clickable { onEditItem(item) }
+                    textDecoration = if (item.is_checked) TextDecoration.LineThrough else TextDecoration.None
                 )
                 if (item.quantity.isNotBlank()) {
                     Text(
                         item.quantity,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable { onEditItem(item) }
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -1113,7 +1126,6 @@ private fun ItemCreateCard(
                     placeholder = { Text("Товар") },
                     modifier = Modifier
                         .weight(1f)
-                        .height(56.dp)
                         .focusRequester(focusRequester),
                     singleLine = true,
                     trailingIcon = {
@@ -1131,8 +1143,7 @@ private fun ItemCreateCard(
                     onQuantity,
                     placeholder = { Text("Кол-во") },
                     modifier = Modifier
-                        .weight(0.65f)
-                        .height(56.dp),
+                        .weight(0.65f),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { onAdd() })
@@ -1694,7 +1705,7 @@ private fun SettingsDialog(
         onDismissRequest = onDismiss,
         title = { Text("Настройки") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1944,7 +1955,7 @@ private fun AboutDialog(
         onDismissRequest = onDismiss,
         title = { Text("О приложении") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Список покупок", style = MaterialTheme.typography.titleMedium)
                 Text("Версия ${BuildConfig.VERSION_NAME}")
                 Text("© 2026 Александр Коваленко")
