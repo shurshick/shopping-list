@@ -66,6 +66,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -224,7 +225,10 @@ class MainActivity : ComponentActivity() {
                     window.navigationBarColor = colors.surface.toArgb()
                 }
             }
-            MaterialTheme(colorScheme = colors) {
+            MaterialTheme(
+                colorScheme = colors,
+                shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(12.dp))
+            ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     if (state.restoringSession) {
                         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -447,7 +451,8 @@ private fun LoginScreen(
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { onLogin(false) }, enabled = !state.isLoading) { Text("Войти") }
-            OutlinedButton(onClick = { onLogin(true) }, enabled = !state.isLoading) { Text("Регистрация") }
+            OutlinedButton(onClick = { onLogin(true) }, enabled = !state.isLoading,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) { Text("Регистрация") }
         }
         state.message?.let {
             Spacer(Modifier.height(12.dp))
