@@ -34,6 +34,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.filled.DragHandle
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
+import com.shoppinglist.mobile.ui.ShoppingWidget
+import com.shoppinglist.mobile.ui.orderedItems
+import com.shoppinglist.mobile.ui.frequentProducts
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -191,6 +198,7 @@ class MainActivity : ComponentActivity() {
         updateDownloadUrl = savedInstanceState?.getString("updateDownloadUrl")
         handleInviteIntent(intent)
         if (savedInstanceState == null) {
+            if (intent.action == ShoppingWidget.OPEN) viewModel.openWidgetList()
             lifecycleScope.launch { startupUpdate = updateRepository.checkForUpdate() }
         }
         setContent {
@@ -244,6 +252,8 @@ class MainActivity : ComponentActivity() {
                             viewModel::shareList,
                             viewModel::loadMembers,
                             viewModel::loadActivity,
+                            viewModel::moveItem,
+                            viewModel::resetOrder,
                             viewModel::clearListActivity,
                             viewModel::renameList,
                             viewModel::copyList,
@@ -358,6 +368,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleInviteIntent(intent)
+        if (intent.action == ShoppingWidget.OPEN) viewModel.openWidgetList()
     }
 
     private fun handleInviteIntent(intent: Intent?) {
@@ -459,6 +470,8 @@ private fun ShoppingScreen(
     onShareList: (String) -> Unit,
     onLoadMembers: () -> Unit,
     onLoadActivity: () -> Unit,
+    onMove: (Int, Int, Int) -> Unit,
+    onResetOrder: () -> Unit,
     onClearActivity: () -> Unit,
     onRenameList: (Int, String) -> Unit,
     onCopyList: (Int) -> Unit,
@@ -494,34 +507,35 @@ private fun ShoppingScreen(
     val compact = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 360
     val itemNameFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
-    var menuOpen by remember { mutableStateOf(false) }
-    var listMenuOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
+    var listMenuOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
     var createListDialogOpen by remember { mutableStateOf(false) }
-    var selectListDialogOpen by remember { mutableStateOf(false) }
+    var selectListDialogOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
     var shareDialogOpen by remember { mutableStateOf(false) }
-    var membersDialogOpen by remember { mutableStateOf(false) }
-    var activityDialogOpen by remember { mutableStateOf(false) }
+    var membersDialogOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
+    var activityDialogOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
     var clearActivityDialogOpen by remember { mutableStateOf(false) }
     var renameId by remember { mutableStateOf<Int?>(null) }
     var deleteId by remember { mutableStateOf<Int?>(null) }
     var clearDialogOpen by remember { mutableStateOf(false) }
     var clearPurchasedDialogOpen by remember { mutableStateOf(false) }
     var inviteDialogOpen by remember { mutableStateOf(false) }
-    var catalogDialogOpen by remember { mutableStateOf(false) }
-    var settingsDialogOpen by remember { mutableStateOf(false) }
-    var diagnosticsDialogOpen by remember { mutableStateOf(false) }
-    var aboutDialogOpen by remember { mutableStateOf(false) }
+    var catalogDialogOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
+    var settingsDialogOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
+    var diagnosticsDialogOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
+    var aboutDialogOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<com.shoppinglist.mobile.data.ShoppingItemDto?>(null) }
     val context = LocalContext.current
     val selectedList = state.lists.firstOrNull { it.id == state.selectedListId }
     val styles = remember(account) { ListStyles(context, account) }
-    val visibleItems = remember(selectedList?.items) {
-        selectedList?.items.orEmpty().sortedWith { first, second ->
-            when {
-                first.is_checked != second.is_checked -> if (first.is_checked) 1 else -1
-                first.is_checked -> first.updated_at.compareTo(second.updated_at)
-                else -> second.updated_at.compareTo(first.updated_at)
-            }
+    var frequentOpen by remember(selectedList?.id, state.widgetOpenCount) { mutableStateOf(false) }
+    val visibleItems = remember(selectedList?.items, state.manualOrder) {
+        orderedItems(selectedList?.items.orEmpty(), state.manualOrder)
+    }
+    val scroll = rememberLazyListState()
+    val reorder = rememberReorderableLazyListState(scroll) { from, to ->
+        if (selectedList != null && from.key is Int && to.key is Int) {
+            onMove(selectedList.id, from.key as Int, to.key as Int)
         }
     }
     val activeItems = remember(visibleItems) { visibleItems.filterNot { it.is_checked } }
@@ -589,7 +603,7 @@ private fun ShoppingScreen(
             }
         }
     ) { innerPadding ->
-        LazyColumn(
+        LazyColumn(state = scroll,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -630,12 +644,15 @@ private fun ShoppingScreen(
                 if (activeItems.isNotEmpty()) {
                     item { ListSectionHeader("Купить · ${activeItems.size}") }
                     items(activeItems, key = { it.id }) { item ->
-                        ShoppingItemRow(modifier = Modifier.animateItem(),
-                            item = item,
-                            onToggleItem = onToggleItem,
-                            onDeleteItem = onDeleteItem,
-                            onEditItem = { editingItem = it }
-                        )
+                        ReorderableItem(reorder, key = item.id) { dragging ->
+                            ShoppingItemRow(modifier = Modifier,
+                                item = item,
+                                handle = if (activeItems.size > 1) Modifier.draggableHandle() else null,
+                                dragging = dragging,
+                                onToggleItem = onToggleItem,
+                                onDeleteItem = onDeleteItem,
+                                onEditItem = { editingItem = it })
+                        }
                     }
                 }
 
@@ -692,6 +709,9 @@ private fun ShoppingScreen(
 
     ListDropdownMenu(
         expanded = listMenuOpen,
+        manual = state.manualOrder.isNotEmpty(),
+        onResetOrder = { listMenuOpen = false; onResetOrder() },
+        onFrequent = { listMenuOpen = false; frequentOpen = true; onLoadActivity() },
         onDismiss = { listMenuOpen = false },
         enabled = selectedList != null,
         mergeDuplicateItems = state.mergeDuplicateItems,
@@ -804,6 +824,38 @@ private fun ShoppingScreen(
             members = state.selectedMembers,
             onDismiss = { membersDialogOpen = false }
         )
+    }
+
+    if (frequentOpen && selectedList != null) {
+        ActionSheet(true, { frequentOpen = false }, "Часто покупаемые") {
+            val products = remember(state.selectedActivity, selectedList.id) {
+                frequentProducts(state.selectedActivity, selectedList.id)
+            }
+            when {
+                state.isLoading && products.isEmpty() -> CircularProgressIndicator()
+                state.historyError != null -> TextButton(onClick = onLoadActivity) { Text("Не удалось загрузить. Повторить") }
+                products.isEmpty() -> Text("В истории этого списка пока нет покупок.", Modifier.padding(16.dp))
+                else -> products.forEach { product ->
+                    val present = activeItems.any { it.name.trim().equals(product.name, ignoreCase = true) }
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(product.name)
+                                Text(if (present) "Уже в списке" else "Куплено: ${product.count}",
+                                    style = MaterialTheme.typography.labelMedium)
+                            }
+                        },
+                        trailingIcon = { Icon(if (present) Icons.Default.Check else Icons.Default.Add, null) },
+                        enabled = !present,
+                        onClick = {
+                            val purchased = purchasedItems.firstOrNull { it.name.trim().equals(product.name, true) }
+                            if (purchased != null) onToggleItem(purchased.id, false)
+                            else onCreateItem(product.name, "", state.mergeDuplicateItems)
+                        }
+                    )
+                }
+            }
+        }
     }
 
     if (activityDialogOpen) {
@@ -1117,6 +1169,8 @@ private fun SyncStatusCard(
 private fun ShoppingItemRow(
     modifier: Modifier,
     item: com.shoppinglist.mobile.data.ShoppingItemDto,
+    handle: Modifier? = null,
+    dragging: Boolean = false,
     onToggleItem: (Int, Boolean) -> Unit,
     onDeleteItem: (Int) -> Unit,
     onEditItem: (com.shoppinglist.mobile.data.ShoppingItemDto) -> Unit
@@ -1140,7 +1194,7 @@ private fun ShoppingItemRow(
                 Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.onErrorContainer)
             }
         }) {
-        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+        Column(Modifier.fillMaxWidth().background(if (dragging) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.background)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).toggleable(value = item.is_checked, role = Role.Checkbox,
                     onValueChange = { onToggleItem(item.id, it) }).semantics { contentDescription = item.name },
@@ -1160,6 +1214,9 @@ private fun ShoppingItemRow(
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+                if (handle != null) Box(handle.size(40.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.DragHandle, "Переместить: ${item.name}", tint = MaterialTheme.colorScheme.outline)
                 }
             }
             HorizontalDivider(Modifier.padding(start = 52.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -1263,6 +1320,9 @@ private fun ListDropdownMenu(
     onMergeDuplicateItems: (Boolean) -> Unit,
     onMembers: () -> Unit,
     onActivity: () -> Unit,
+    manual: Boolean,
+    onResetOrder: () -> Unit,
+    onFrequent: () -> Unit,
     onClearActivity: () -> Unit,
     onClear: () -> Unit,
     onClearPurchased: () -> Unit,
@@ -1271,6 +1331,10 @@ private fun ListDropdownMenu(
     onInvite: () -> Unit
 ) {
     ActionSheet(expanded, onDismiss, "Управление") {
+        DropdownMenuItem(text = { Text("Часто покупаемые") }, leadingIcon = { Icon(Icons.Default.Star, null) },
+            onClick = onFrequent)
+        if (manual) DropdownMenuItem(text = { Text("Сбросить порядок товаров") },
+            leadingIcon = { Icon(Icons.Default.Refresh, null) }, onClick = onResetOrder)
         DropdownMenuItem(
             text = { Text("Участники") },
             leadingIcon = { Icon(Icons.Default.People, contentDescription = null) },
@@ -1850,6 +1914,18 @@ private fun SettingsDialog(
                 trailingIcon = { if (themeMode == mode) Icon(Icons.Default.CheckCircle, "Выбрано", tint = MaterialTheme.colorScheme.primary) })
         }
         HorizontalDivider()
+        val context = LocalContext.current
+        val manager = remember(context) { android.appwidget.AppWidgetManager.getInstance(context) }
+        if (manager.isRequestPinAppWidgetSupported) {
+            DropdownMenuItem(text = { Text("Добавить виджет") },
+                leadingIcon = { Icon(Icons.Default.Home, null) },
+                onClick = {
+                    onDismiss()
+                    if (!manager.requestPinAppWidget(android.content.ComponentName(context, ShoppingWidget::class.java), null, null)) {
+                        Toast.makeText(context, "Добавьте виджет через меню рабочего стола", Toast.LENGTH_LONG).show()
+                    }
+                })
+        }
         ListSectionHeader("Подключение")
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Cloud, null)

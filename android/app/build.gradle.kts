@@ -35,8 +35,8 @@ android {
         applicationId = "com.shoppinglist.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "1.6.2"
+        versionCode = 44
+        versionName = "1.7.0"
     }
 
     buildTypes {
@@ -75,6 +75,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.compose.material3:material3")
+    implementation("sh.calvin.reorderable:reorderable:2.4.3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")

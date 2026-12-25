@@ -103,6 +103,16 @@ class AppPreferences(context: Context, private val gson: Gson) {
             editor.apply()
         }
 
+    fun order(listId: Int?): List<Int> {
+        val key = cachedSessionKey ?: return emptyList()
+        return preferences.getString("order|$key|$listId", null)?.split(',')?.mapNotNull { it.toIntOrNull() }.orEmpty()
+    }
+
+    fun saveOrder(listId: Int, ids: List<Int>) {
+        val key = cachedSessionKey ?: return
+        preferences.edit().putString("order|$key|$listId", ids.takeIf { it.isNotEmpty() }?.joinToString(",")).apply()
+    }
+
     fun loadCachedLists(): List<ShoppingListDto> {
         val stored = preferences.getString("cachedLists", null) ?: return emptyList()
         return runCatching {

@@ -33,6 +33,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.filterNot
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -56,6 +59,9 @@ data class ShoppingUiState(
     val lists: List<ShoppingListDto> = emptyList(),
     val selectedMembers: List<ListMemberDto> = emptyList(),
     val selectedActivity: List<ActivityLogDto> = emptyList(),
+    val manualOrder: List<Int> = emptyList(),
+    val widgetOpenCount: Int = 0,
+    val historyError: String? = null,
     val inviteUrl: String = "",
     val pendingInviteToken: String? = null,
     val productCatalog: List<String> = emptyList(),
@@ -132,7 +138,7 @@ internal fun sessionUserId(token: String): Int? = runCatching {
     (Gson().fromJson(payload.decodeToString(), Map::class.java)["sub"] as? String)?.toIntOrNull()
 }.getOrNull()
 
-private fun cachedSessionKey(serverUrl: String, token: String): String? {
+internal fun cachedSessionKey(serverUrl: String, token: String): String? {
     val userId = sessionUserId(token) ?: return null
     val url = serverUrl.toHttpUrlOrNull() ?: return null
     return "${url.toString().trimEnd('/')}|$userId"
@@ -240,6 +246,17 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     private val _state = MutableStateFlow(ShoppingUiState(restoringSession = true))
     val state: StateFlow<ShoppingUiState> = _state.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            state.filterNot { it.restoringSession }.map { ui ->
+                val list = ui.lists.firstOrNull { it.id == ui.selectedListId }
+                Triple(ui.token != null, list, ui.manualOrder)
+            }.distinctUntilChanged().collect { (signedIn, list, order) ->
+                ShoppingWidget.render(getApplication(), signedIn, list, order)
+            }
+        }
+    }
+
     private fun loadInitialState(): ShoppingUiState {
         val initialToken = tokenStorage.loadToken()
         val initialServerSettings = appPreferences.loadServerSettings()
@@ -256,6 +273,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             themeMode = appPreferences.themeMode,
             mergeDuplicateItems = appPreferences.mergeDuplicateItems,
             selectedListId = appPreferences.selectedListId,
+            manualOrder = appPreferences.order(appPreferences.selectedListId),
             defaultListId = appPreferences.defaultListId,
             lastSuccessfulSync = appPreferences.lastSuccessfulSync,
             lastSyncAttemptAt = appPreferences.lastSyncAttemptAt,
@@ -374,6 +392,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
                 token = tokenStorage.loadToken() ?: token,
                 lists = lists,
                 selectedListId = nextSelected,
+                manualOrder = appPreferences.order(nextSelected),
                 defaultListId = nextDefault,
                 pendingOperationCount = pendingOperations.size,
                 isOffline = false,
@@ -560,9 +579,15 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     fun loadActivity() = viewModelScope.launch {
         val token = _state.value.token ?: return@launch
         val listId = _state.value.selectedListId ?: return@launch
-        runRequest {
+        val session = tokenStorage.sessionVersion
+        update { copy(selectedActivity = emptyList(), historyError = null) }
+        runRequest(onFailure = { error ->
+            if (_state.value.selectedListId == listId) update { copy(historyError = userFriendlyError(error)) }
+        }) {
             val response = api().listActivity("Bearer $token", listId)
-            _state.value = _state.value.copy(selectedActivity = response.events, isOffline = false)
+            if (session == tokenStorage.sessionVersion && _state.value.selectedListId == listId) {
+                update { copy(selectedActivity = response.events, isOffline = false) }
+            }
         }
     }
 
@@ -713,10 +738,36 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         saveProductCatalog(_state.value.productCatalog.filterNot { it == name })
     }
 
+    fun moveItem(listId: Int, from: Int, to: Int) {
+        val ui = _state.value
+        if (ui.selectedListId != listId) return
+        val list = ui.lists.firstOrNull { it.id == listId } ?: return
+        val order = moveProduct(list.items, ui.manualOrder, from, to)
+        if (order != ui.manualOrder) {
+            appPreferences.saveOrder(listId, order)
+            update { copy(manualOrder = order) }
+        }
+    }
+
+    fun resetOrder() {
+        val id = _state.value.selectedListId ?: return
+        appPreferences.saveOrder(id, emptyList())
+        update { copy(manualOrder = emptyList()) }
+    }
+
+    fun openWidgetList() = viewModelScope.launch {
+        restoreSession.join()
+        val id = appPreferences.selectedListId ?: return@launch
+        if (_state.value.token != null && _state.value.lists.any { it.id == id }) {
+            selectList(id)
+            update { copy(widgetOpenCount = widgetOpenCount + 1) }
+        }
+    }
+
     fun selectList(listId: Int) {
         shouldPreferDefaultList = false
         saveSelectedListId(listId)
-        update { copy(selectedListId = listId, selectedMembers = emptyList(), selectedActivity = emptyList(), inviteUrl = "") }
+        update { copy(selectedListId = listId, manualOrder = appPreferences.order(listId), selectedMembers = emptyList(), selectedActivity = emptyList(), inviteUrl = "") }
     }
 
     fun setDefaultList(listId: Int) {
@@ -1008,6 +1059,15 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
 
     private fun acknowledgeItem(operation: PendingOperation, item: ShoppingItemDto) {
         pendingOperations = pendingOperations.afterItemAck(operation, item)
+        val listId = operation.listId
+        if (listId != null && operation.itemId != item.id) {
+            val order = appPreferences.order(listId)
+            if (operation.itemId in order) {
+                val rebound = order.map { if (it == operation.itemId) item.id else it }
+                appPreferences.saveOrder(listId, rebound)
+                if (_state.value.selectedListId == listId) update { copy(manualOrder = rebound) }
+            }
+        }
         fun ShoppingItemDto.rebind() = if (id == operation.itemId)
             copy(id = item.id, updated_at = item.updated_at) else this
         lastDeletedItem = lastDeletedItem?.let { it.copy(item = it.item.rebind()) }
