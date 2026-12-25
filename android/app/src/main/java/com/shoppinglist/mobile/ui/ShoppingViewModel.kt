@@ -573,31 +573,27 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun renameSelectedList(name: String) = viewModelScope.launch {
+    fun renameList(listId: Int, name: String) = viewModelScope.launch {
         if (_state.value.token == null) return@launch
-        val listId = _state.value.selectedListId ?: return@launch
         if (!validateInput(name, 120, "Название списка")) return@launch
         updateLists { lists -> lists.map { if (it.id == listId) it.copy(name = name, updated_at = localTimestamp()) else it } }
         submit(PendingOperation("rename_list", listId = listId, name = name))
     }
 
-    fun copySelectedList() = viewModelScope.launch {
+    fun copyList(listId: Int) = viewModelScope.launch {
         val token = _state.value.token ?: return@launch
-        val listId = _state.value.selectedListId ?: return@launch
         runRequest {
             api().copyList("Bearer $token", listId)
             sync()
         }
     }
 
-    fun deleteSelectedList() = viewModelScope.launch {
+    fun deleteList(listId: Int) = viewModelScope.launch {
         val token = _state.value.token ?: return@launch
-        val listId = _state.value.selectedListId ?: return@launch
         val operationId = newOperationId()
         runOnlineThenSync(
             online = {
                 api().deleteList("Bearer $token", operationId, listId)
-                _state.value = _state.value.copy(selectedListId = null)
             },
             offline = { setOfflineMessage("Удаление списка доступно после подключения к серверу") }
         )

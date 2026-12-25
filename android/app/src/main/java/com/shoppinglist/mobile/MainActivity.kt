@@ -54,7 +54,10 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.automirrored.filled.ListAlt
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
@@ -65,9 +68,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -87,7 +90,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.SettingsBrightness
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -100,8 +104,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -217,9 +221,9 @@ class MainActivity : ComponentActivity() {
                             viewModel::loadMembers,
                             viewModel::loadActivity,
                             viewModel::clearListActivity,
-                            viewModel::renameSelectedList,
-                            viewModel::copySelectedList,
-                            viewModel::deleteSelectedList,
+                            viewModel::renameList,
+                            viewModel::copyList,
+                            viewModel::deleteList,
                             viewModel::clearSelectedList,
                             viewModel::clearPurchasedItems,
                             viewModel::restorePurchasedItems,
@@ -417,7 +421,7 @@ private fun LoginScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ShoppingScreen(
     state: ShoppingUiState,
@@ -432,9 +436,9 @@ private fun ShoppingScreen(
     onLoadMembers: () -> Unit,
     onLoadActivity: () -> Unit,
     onClearActivity: () -> Unit,
-    onRenameList: (String) -> Unit,
-    onCopyList: () -> Unit,
-    onDeleteList: () -> Unit,
+    onRenameList: (Int, String) -> Unit,
+    onCopyList: (Int) -> Unit,
+    onDeleteList: (Int) -> Unit,
     onClearList: () -> Unit,
     onClearPurchased: () -> Unit,
     onRestorePurchased: () -> Unit,
@@ -460,8 +464,8 @@ private fun ShoppingScreen(
     downloadingUpdate: Boolean,
     onDownloadUpdate: (AppUpdateInfo) -> Unit
 ) {
-    var itemName by remember { mutableStateOf("") }
-    var quantity by remember { mutableStateOf("") }
+    var itemName by remember(state.selectedListId) { mutableStateOf("") }
+    var quantity by remember(state.selectedListId) { mutableStateOf("") }
     val itemNameFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -472,8 +476,8 @@ private fun ShoppingScreen(
     var membersDialogOpen by remember { mutableStateOf(false) }
     var activityDialogOpen by remember { mutableStateOf(false) }
     var clearActivityDialogOpen by remember { mutableStateOf(false) }
-    var renameDialogOpen by remember { mutableStateOf(false) }
-    var deleteDialogOpen by remember { mutableStateOf(false) }
+    var renameId by remember { mutableStateOf<Int?>(null) }
+    var deleteId by remember { mutableStateOf<Int?>(null) }
     var clearDialogOpen by remember { mutableStateOf(false) }
     var clearPurchasedDialogOpen by remember { mutableStateOf(false) }
     var inviteDialogOpen by remember { mutableStateOf(false) }
@@ -537,127 +541,15 @@ private fun ShoppingScreen(
                         }
                     )
                 }
+                if (!WindowInsets.isImeVisible) {
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                        DockAction(Icons.AutoMirrored.Filled.ListAlt, "Списки") { selectListDialogOpen = true }
+                        DockAction(Icons.Default.Tune, "Действия", selectedList != null) { listMenuOpen = true }
+                        DockAction(Icons.Default.Refresh, "Обновить", !state.isLoading, onSync)
+                        DockAction(Icons.Default.Menu, "Меню") { menuOpen = true }
+                    }
+                }
             }
-        },
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable(enabled = selectedList != null) { selectListDialogOpen = true }) {
-                        Text(selectedList?.name ?: "Покупки", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f, fill = false))
-                        if (selectedList != null) Icon(Icons.Default.ExpandMore, "Выбрать список")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { createListDialogOpen = true }) {
-                        Icon(Icons.Default.Add, contentDescription = "Создать список")
-                    }
-                    IconButton(onClick = onSync, enabled = !state.isLoading) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Обновить")
-                    }
-                    IconButton(onClick = { listMenuOpen = true }, enabled = selectedList != null) {
-                        Icon(Icons.Default.Settings, contentDescription = "Меню списка")
-                    }
-                    ListDropdownMenu(
-                        expanded = listMenuOpen,
-                        onDismiss = { listMenuOpen = false },
-                        enabled = selectedList != null,
-                        mergeDuplicateItems = state.mergeDuplicateItems,
-                        onMergeDuplicateItems = onMergeDuplicateItems,
-                        onMembers = {
-                            listMenuOpen = false
-                            onLoadMembers()
-                            membersDialogOpen = true
-                        },
-                        onActivity = {
-                            listMenuOpen = false
-                            onLoadActivity()
-                            activityDialogOpen = true
-                        },
-                        onClearActivity = {
-                            listMenuOpen = false
-                            clearActivityDialogOpen = true
-                        },
-                        onRename = {
-                            listMenuOpen = false
-                            renameDialogOpen = true
-                        },
-                        onCopy = {
-                            listMenuOpen = false
-                            onCopyList()
-                        },
-                        onSetDefault = {
-                            selectedList?.let { onSetDefaultList(it.id) }
-                            listMenuOpen = false
-                        },
-                        onClear = {
-                            listMenuOpen = false
-                            clearDialogOpen = true
-                        },
-                        onClearPurchased = {
-                            listMenuOpen = false
-                            clearPurchasedDialogOpen = true
-                        },
-                        onRestorePurchased = {
-                            listMenuOpen = false
-                            onRestorePurchased()
-                        },
-                        onDelete = {
-                            listMenuOpen = false
-                            deleteDialogOpen = true
-                        },
-                        onShareByEmail = {
-                            listMenuOpen = false
-                            shareDialogOpen = true
-                        },
-                        onInvite = {
-                            listMenuOpen = false
-                            onCreateInviteLink()
-                            inviteDialogOpen = true
-                        }
-                    )
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Меню")
-                    }
-                    ActionSheet(menuOpen, { menuOpen = false }, "Покупки") {
-                        DropdownMenuItem(
-                            text = { Text("Выбрать список") },
-                            leadingIcon = { Icon(Icons.Default.ShoppingCart, contentDescription = null) },
-                            enabled = state.lists.isNotEmpty(),
-                            onClick = {
-                                menuOpen = false
-                                selectListDialogOpen = true
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Справочник товаров") },
-                            leadingIcon = { Icon(Icons.Default.Storefront, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                catalogDialogOpen = true
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Настройки") },
-                            leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                settingsDialogOpen = true
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("О приложении") },
-                            leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                aboutDialogOpen = true
-                            }
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
-            )
         }
     ) { innerPadding ->
         LazyColumn(
@@ -667,6 +559,22 @@ private fun ShoppingScreen(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(selectedList?.name ?: "Покупки", maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        if (total > 0) Text("Куплено $done из $total", style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (total > 0) Box(contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(52.dp),
+                            color = MaterialTheme.colorScheme.tertiary, trackColor = MaterialTheme.colorScheme.surfaceVariant)
+                        Text("${done * 100 / total}%", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
             appUpdateInfo?.let { updateInfo ->
                 item {
                     UpdateBanner(
@@ -681,17 +589,6 @@ private fun ShoppingScreen(
             }
 
             if (selectedList != null) {
-                if (total > 0) item {
-                    Column(Modifier.padding(horizontal = 4.dp, vertical = 8.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Куплено $done из $total", style = MaterialTheme.typography.labelLarge)
-                            Text("${done * 100 / total}%", color = MaterialTheme.colorScheme.tertiary,
-                                style = MaterialTheme.typography.labelLarge)
-                        }
-                        LinearProgressIndicator(progress = { progress }, color = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(6.dp))
-                    }
-                }
                 if (activeItems.isNotEmpty()) {
                     item { ListSectionHeader("Купить · ${activeItems.size}") }
                     items(activeItems, key = { it.id }) { item ->
@@ -742,7 +639,7 @@ private fun ShoppingScreen(
                     ElevatedCard {
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("У вас пока нет списков", style = MaterialTheme.typography.titleMedium)
-                            Text("Создайте первый список покупок", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Button(onClick = { createListDialogOpen = true }) { Text("Создать список") }
                         }
                     }
                 }
@@ -754,6 +651,75 @@ private fun ShoppingScreen(
                 }
             }
         }
+    }
+
+    ListDropdownMenu(
+        expanded = listMenuOpen,
+        onDismiss = { listMenuOpen = false },
+        enabled = selectedList != null,
+        mergeDuplicateItems = state.mergeDuplicateItems,
+        onMergeDuplicateItems = onMergeDuplicateItems,
+        onMembers = {
+            listMenuOpen = false
+            onLoadMembers()
+            membersDialogOpen = true
+        },
+        onActivity = {
+            listMenuOpen = false
+            onLoadActivity()
+            activityDialogOpen = true
+        },
+        onClearActivity = {
+            listMenuOpen = false
+            clearActivityDialogOpen = true
+        },
+        onClear = {
+            listMenuOpen = false
+            clearDialogOpen = true
+        },
+        onClearPurchased = {
+            listMenuOpen = false
+            clearPurchasedDialogOpen = true
+        },
+        onRestorePurchased = {
+            listMenuOpen = false
+            onRestorePurchased()
+        },
+        onShareByEmail = {
+            listMenuOpen = false
+            shareDialogOpen = true
+        },
+        onInvite = {
+            listMenuOpen = false
+            onCreateInviteLink()
+            inviteDialogOpen = true
+        }
+    )
+    ActionSheet(menuOpen, { menuOpen = false }, "Меню") {
+        DropdownMenuItem(
+            text = { Text("Справочник товаров") },
+            leadingIcon = { Icon(Icons.Default.Storefront, contentDescription = null) },
+            onClick = {
+                menuOpen = false
+                catalogDialogOpen = true
+            }
+        )
+        DropdownMenuItem(
+            text = { Text("Настройки") },
+            leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+            onClick = {
+                menuOpen = false
+                settingsDialogOpen = true
+            }
+        )
+        DropdownMenuItem(
+            text = { Text("О приложении") },
+            leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+            onClick = {
+                menuOpen = false
+                aboutDialogOpen = true
+            }
+        )
     }
 
     if (createListDialogOpen) {
@@ -772,6 +738,10 @@ private fun ShoppingScreen(
             selectedListId = state.selectedListId,
             defaultListId = state.defaultListId,
             onDismiss = { selectListDialogOpen = false },
+            onCreate = { selectListDialogOpen = false; createListDialogOpen = true },
+            onRename = { selectListDialogOpen = false; renameId = it },
+            onDelete = { selectListDialogOpen = false; deleteId = it },
+            onCopy = { selectListDialogOpen = false; onCopyList(it) },
             onSelect = {
                 onSelectList(it)
                 selectListDialogOpen = false
@@ -804,24 +774,24 @@ private fun ShoppingScreen(
         )
     }
 
-    if (renameDialogOpen && selectedList != null) {
+    state.lists.firstOrNull { it.id == renameId }?.let { target ->
         RenameListDialog(
-            currentName = selectedList.name,
-            onDismiss = { renameDialogOpen = false },
+            currentName = target.name,
+            onDismiss = { renameId = null },
             onSave = {
-                onRenameList(it)
-                renameDialogOpen = false
+                onRenameList(target.id, it)
+                renameId = null
             }
         )
     }
 
-    if (deleteDialogOpen && selectedList != null) {
+    state.lists.firstOrNull { it.id == deleteId }?.let { target ->
         ConfirmDeleteDialog(
-            listName = selectedList.name,
-            onDismiss = { deleteDialogOpen = false },
+            listName = target.name,
+            onDismiss = { deleteId = null },
             onDelete = {
-                onDeleteList()
-                deleteDialogOpen = false
+                onDeleteList(target.id)
+                deleteId = null
             }
         )
     }
@@ -973,6 +943,18 @@ private fun UpdateBanner(
     }
 }
 
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.DockAction(
+    icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit
+) {
+    val tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    Column(Modifier.weight(1f).clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button,
+        onClick = onClick).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(icon, contentDescription = null, tint = tint)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = tint)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ActionSheet(open: Boolean, dismiss: () -> Unit, title: String, content: @Composable ColumnScope.() -> Unit) {
@@ -1099,17 +1081,17 @@ private fun ShoppingItemRow(
     onDeleteItem: (Int) -> Unit,
     onEditItem: (com.shoppinglist.mobile.data.ShoppingItemDto) -> Unit
 ) {
-    Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+    Column(modifier) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 0.dp)
+                .padding(horizontal = 2.dp)
         ) {
             Checkbox(
                 checked = item.is_checked,
                 onCheckedChange = { checked -> onToggleItem(item.id, checked) },
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(48.dp)
             )
             Column(modifier = Modifier.weight(1f).clickable { onEditItem(item) }.padding(vertical = 6.dp)) {
                 Text(
@@ -1126,10 +1108,11 @@ private fun ShoppingItemRow(
                     )
                 }
             }
-            IconButton(onClick = { onDeleteItem(item.id) }, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Default.Delete, contentDescription = "Удалить товар")
+            IconButton(onClick = { onDeleteItem(item.id) }, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Default.DeleteOutline, "Удалить товар", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        HorizontalDivider(Modifier.padding(start = 50.dp), color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -1215,17 +1198,13 @@ private fun ListDropdownMenu(
     onMembers: () -> Unit,
     onActivity: () -> Unit,
     onClearActivity: () -> Unit,
-    onRename: () -> Unit,
-    onCopy: () -> Unit,
-    onSetDefault: () -> Unit,
     onClear: () -> Unit,
     onClearPurchased: () -> Unit,
     onRestorePurchased: () -> Unit,
-    onDelete: () -> Unit,
     onShareByEmail: () -> Unit,
     onInvite: () -> Unit
 ) {
-    ActionSheet(expanded, onDismiss, "Управление списком") {
+    ActionSheet(expanded, onDismiss, "Действия") {
         DropdownMenuItem(
             text = { Text("Участники") },
             leadingIcon = { Icon(Icons.Default.People, contentDescription = null) },
@@ -1244,24 +1223,6 @@ private fun ListDropdownMenu(
             enabled = enabled,
             onClick = onClearActivity
         )
-        DropdownMenuItem(
-            text = { Text("Переименовать") },
-            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-            enabled = enabled,
-            onClick = onRename
-        )
-        DropdownMenuItem(
-            text = { Text("Скопировать") },
-            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-            enabled = enabled,
-            onClick = onCopy
-        )
-        DropdownMenuItem(
-            text = { Text("Сделать основным") },
-            leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) },
-            enabled = enabled,
-            onClick = onSetDefault
-        )
         HorizontalDivider()
         DropdownMenuItem(
             text = { Text("Объединять одинаковые товары") },
@@ -1275,7 +1236,7 @@ private fun ListDropdownMenu(
             onClick = { onMergeDuplicateItems(!mergeDuplicateItems) }
         )
         DropdownMenuItem(
-            text = { Text("Очистить") },
+            text = { Text("Очистить все товары") },
             leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null) },
             enabled = enabled,
             onClick = onClear
@@ -1291,12 +1252,6 @@ private fun ListDropdownMenu(
             leadingIcon = { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null) },
             enabled = enabled,
             onClick = onRestorePurchased
-        )
-        DropdownMenuItem(
-            text = { Text("Удалить") },
-            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
-            enabled = enabled,
-            onClick = onDelete
         )
         DropdownMenuItem(
             text = { Text("Открыть по email") },
@@ -1356,6 +1311,10 @@ private fun SelectListDialog(
     selectedListId: Int?,
     defaultListId: Int?,
     onDismiss: () -> Unit,
+    onCreate: () -> Unit,
+    onRename: (Int) -> Unit,
+    onCopy: (Int) -> Unit,
+    onDelete: (Int) -> Unit,
     onSelect: (Int) -> Unit,
     onSetDefault: (Int) -> Unit
 ) {
@@ -1368,48 +1327,58 @@ private fun SelectListDialog(
             lists.filter { it.name.contains(normalizedQuery, ignoreCase = true) }
         }
     }
-    ActionSheet(true, onDismiss, "Выбрать список") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (lists.size > 5) {
-                    OutlinedTextField(
-                        query,
-                        { query = it },
-                        label = { Text("Поиск списка") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                }
-                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                    items(filteredLists) { list ->
-                        FilterChip(
-                            selected = list.id == selectedListId,
-                            onClick = { onSelect(list.id) },
-                            label = {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(list.name)
-                                    if (list.id == defaultListId) {
-                                        Icon(Icons.Default.Star, contentDescription = "Основной список", modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = { onSetDefault(list.id) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Default.Star, contentDescription = "Сделать основным", modifier = Modifier.size(18.dp))
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                        )
-                    }
-                    if (filteredLists.isEmpty()) {
-                        item {
-                            Text("Списки не найдены", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    var managing by remember(query) { mutableStateOf<Int?>(null) }
+    ActionSheet(true, onDismiss, "Списки") {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onCreate, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Add, null)
+                Text("Новый список")
+            }
+            if (lists.size > 5) {
+                OutlinedTextField(
+                    query,
+                    { query = it },
+                    label = { Text("Поиск списка") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+            }
+            filteredLists.forEach { list ->
+                val selected = list.id == selectedListId
+                val open = managing == list.id
+                Surface(shape = MaterialTheme.shapes.medium,
+                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).clickable { onSelect(list.id) }.padding(14.dp)) {
+                                Text(list.name, style = MaterialTheme.typography.titleMedium)
+                                Text("Куплено ${list.items.count { it.is_checked }} из ${list.items.size}",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (list.id == defaultListId) Icon(Icons.Default.Star, "Основной список", Modifier.size(18.dp))
+                            if (selected) Icon(Icons.Default.CheckCircle, "Открыт", Modifier.padding(start = 6.dp).size(18.dp))
+                            IconButton(onClick = { managing = if (open) null else list.id }) {
+                                Icon(if (open) Icons.Default.ExpandLess else Icons.Default.MoreVert, "Управление: ${list.name}")
+                            }
+                        }
+                        if (open) {
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Переименовать") }, leadingIcon = { Icon(Icons.Default.Edit, null) },
+                                onClick = { onRename(list.id) })
+                            DropdownMenuItem(text = { Text("Скопировать") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                                onClick = { onCopy(list.id) })
+                            if (list.id != defaultListId) DropdownMenuItem(text = { Text("Сделать основным") },
+                                leadingIcon = { Icon(Icons.Default.Star, null) }, onClick = { onSetDefault(list.id); managing = null })
+                            DropdownMenuItem(text = { Text("Удалить список", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = { onDelete(list.id) })
                         }
                     }
                 }
             }
+            if (filteredLists.isEmpty()) Text("Списки не найдены", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -1572,8 +1541,8 @@ private fun RenameListDialog(currentName: String, onDismiss: () -> Unit, onSave:
 private fun ConfirmDeleteDialog(listName: String, onDismiss: () -> Unit, onDelete: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Удалить список?") },
-        text = { Text("Если вы владелец, список будет удален для всех. Если нет, список будет скрыт только у вас.") },
+        title = { Text("Удалить список «$listName»?") },
+        text = { Text("Если вы владелец, список будет удалён для всех. Если нет, вы потеряете доступ к нему.") },
         confirmButton = {
             Button(onClick = onDelete) { Text("Удалить") }
         },
