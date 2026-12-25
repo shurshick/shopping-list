@@ -127,11 +127,13 @@ private data class DeletedItemSnapshot(
     val position: Int = 0
 )
 
+internal fun sessionUserId(token: String): Int? = runCatching {
+    val payload = Base64.decode(token.split('.')[1], Base64.URL_SAFE)
+    (Gson().fromJson(payload.decodeToString(), Map::class.java)["sub"] as? String)?.toIntOrNull()
+}.getOrNull()
+
 private fun cachedSessionKey(serverUrl: String, token: String): String? {
-    val userId = runCatching {
-        val payload = Base64.decode(token.split('.')[1], Base64.URL_SAFE)
-        Gson().fromJson(payload.decodeToString(), Map::class.java)["sub"] as? String
-    }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    val userId = sessionUserId(token) ?: return null
     val url = serverUrl.toHttpUrlOrNull() ?: return null
     return "${url.toString().trimEnd('/')}|$userId"
 }
