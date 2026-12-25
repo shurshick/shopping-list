@@ -504,7 +504,6 @@ private fun ShoppingScreen(
     val userId = remember(state.token) { state.token?.let(::sessionUserId) }
     val account = "${state.serverUrl}|$userId"
     val drafts = rememberSaveableStateHolder()
-    val compact = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 360
     val itemNameFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     var menuOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
@@ -590,12 +589,6 @@ private fun ShoppingScreen(
                     Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         DockAction(Icons.AutoMirrored.Filled.ListAlt, "Списки") { selectListDialogOpen = true }
                         DockAction(Icons.Default.Tune, "Управление", selectedList != null, wide = true) { listMenuOpen = true }
-                        if (!compact) {
-                            DockAction(Icons.Default.Refresh, "Обновить", !state.isLoading, onClick = onSync)
-                            DockAction(Icons.Default.Menu, "Меню") { menuOpen = true }
-                        }
-                    }
-                    if (compact) Row(Modifier.fillMaxWidth()) {
                         DockAction(Icons.Default.Refresh, "Обновить", !state.isLoading, onClick = onSync)
                         DockAction(Icons.Default.Menu, "Меню") { menuOpen = true }
                     }
@@ -1040,11 +1033,12 @@ private fun UpdateBanner(
 private fun androidx.compose.foundation.layout.RowScope.DockAction(
     icon: ImageVector, label: String, enabled: Boolean = true, wide: Boolean = false, onClick: () -> Unit
 ) {
+    val iconsOnly = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 360
     val tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-    Column(Modifier.weight(if (wide) 1.35f else 1f).clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button,
-        onClick = onClick).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, contentDescription = null, tint = tint)
-        Text(label, style = MaterialTheme.typography.labelMedium, color = tint, textAlign = TextAlign.Center)
+    Column(Modifier.weight(if (wide && !iconsOnly) 1.35f else 1f).clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button,
+        onClick = onClick).padding(vertical = if (iconsOnly) 12.dp else 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(icon, contentDescription = if (iconsOnly) label else null, tint = tint)
+        if (!iconsOnly) Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium, color = tint, textAlign = TextAlign.Center)
     }
 }
 
@@ -1248,53 +1242,36 @@ private fun ItemCreateCard(
     }
 
     ElevatedCard {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val narrow = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 360
-            if (!narrow) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        val narrow = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 360
+        val clearIcon: (@Composable () -> Unit)? = if (narrow || itemName.isEmpty()) null else {
+            { IconButton(onClick = onClear) { Icon(Icons.Default.Close, "Очистить поле") } }
+        }
+        Column(modifier = Modifier.padding(if (narrow) 6.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     itemName,
                     onItemName,
-                    placeholder = { Text("Товар") },
+                    placeholder = { Text("Товар", maxLines = 1) },
                     modifier = Modifier
                         .weight(1f)
                         .focusRequester(focusRequester),
                     singleLine = true,
-                    trailingIcon = {
-                        if (itemName.isNotEmpty()) {
-                            IconButton(onClick = onClear) {
-                                Icon(Icons.Default.Close, contentDescription = "Очистить поле")
-                            }
-                        }
-                    },
+                    trailingIcon = clearIcon,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { onAdd() })
                 )
                 OutlinedTextField(
                     quantity,
                     onQuantity,
-                    placeholder = { Text("Кол-во") },
+                    placeholder = { Text(if (narrow) "Кол." else "Кол-во", maxLines = 1) },
                     modifier = Modifier
-                        .weight(0.65f),
+                        .weight(0.65f).semantics { contentDescription = "Количество" },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { onAdd() })
                 )
                 FilledIconButton(onClick = onAdd, enabled = itemName.isNotBlank()) {
                     Icon(Icons.Default.Add, contentDescription = "Добавить товар")
-                }
-            }
-            else {
-                OutlinedTextField(itemName, onItemName, placeholder = { Text("Товар") },
-                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester), singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(quantity, onQuantity, placeholder = { Text("Кол-во") },
-                        modifier = Modifier.weight(1f), singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { onAdd() }))
-                    FilledIconButton(onClick = onAdd, enabled = itemName.isNotBlank()) {
-                        Icon(Icons.Default.Add, "Добавить товар")
-                    }
                 }
             }
             if (suggestions.isNotEmpty()) {
