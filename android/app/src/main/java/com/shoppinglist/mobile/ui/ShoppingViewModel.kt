@@ -727,7 +727,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun saveThemeMode(themeMode: String) {
-        val safeThemeMode = if (themeMode in listOf("system", "light", "dark")) themeMode else "system"
+        val safeThemeMode = if (themeMode in listOf("system", "light", "dark", "dynamic")) themeMode else "system"
         appPreferences.themeMode = safeThemeMode
         update { copy(themeMode = safeThemeMode) }
     }

@@ -1,4 +1,5 @@
 import secrets
+from pathlib import Path
 from html import escape
 from datetime import timedelta
 
@@ -45,7 +46,7 @@ from ..setup import get_server_settings
 from ..time_utils import utc_now
 
 
-APP_VERSION = "1.5.7"
+APP_VERSION = "1.6.0"
 
 router = APIRouter()
 
@@ -100,6 +101,9 @@ def update_user_client_info(
 
 
 def render_admin_page() -> str:
+    def icon(name: str) -> str:
+        return (Path(__file__).parent.parent / "lucide" / f"{name}.svg").read_text(encoding="utf-8")
+
     return f"""
     <!doctype html>
     <html lang="ru">
@@ -128,7 +132,36 @@ def render_admin_page() -> str:
           }}
           * {{ box-sizing: border-box; }}
           body {{ margin: 0; background: var(--background); color: var(--text); }}
-          main {{ max-width: 1280px; margin: 0 auto; padding: 24px 20px 48px; }}
+          main {{ max-width: 1540px; margin: 0 auto; padding: 24px; }}
+          .authenticated main {{ display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 0 32px; }}
+          .authenticated section {{ grid-column: 2; min-width: 0; }}
+          .authenticated .product-mark, .authenticated .eyebrow {{ display: none; }}
+          .authenticated #login-section {{ display: flex; align-items: center; gap: 12px; max-width: none; margin: 0 0 24px; padding: 0; background: none; border: 0; }}
+          .authenticated h1 {{ font-size: 24px; margin: 0; }}
+          #clear-token {{ margin-left: auto; gap: 8px; }}
+          svg {{ width: 20px; height: 20px; flex-shrink: 0; }}
+          #sidebar, #open-menu {{ display: none; }}
+          .authenticated #sidebar {{ display: block; grid-column: 1; grid-row: 1 / span 3; }}
+          .brand {{ display: flex; align-items: center; gap: 12px; padding: 14px 12px 24px; font-size: 18px; font-weight: 700; }}
+          .brand svg {{ width: 28px; height: 28px; color: var(--primary); }}
+          #login-section .message {{ margin: 0; }}
+          .authenticated #message.ok {{ font-size: 13px; padding: 6px 12px; }}
+          .authenticated #login-section {{ flex-wrap: wrap; }}
+          @media (min-width: 1061px) {{
+            #ops-panel:has(.shortcut) {{ display: none; }}
+          }}
+          #status-section h2 {{ display: flex; align-items: center; gap: 12px; font-size: 18px; }}
+          #status-grid {{ grid-template-columns: repeat(4, minmax(0, 1fr)); }}
+          #status-grid .card:not(:nth-child(-n+4)) {{ min-height: 94px; }}
+          #status-grid .card:nth-child(1) .value {{ color: var(--primary); }}
+          #status-grid .card:nth-child(-n+4) {{ background: var(--surface-high); border: none; }}
+          #status-grid .card:nth-child(-n+4) .value {{ font-size: 34px; font-variant-numeric: tabular-nums; }}
+          #status-grid .card:nth-child(4) .value {{ color: var(--success); }}
+          #ops-panel h3 {{ margin: 0 0 18px; font-size: 22px; }}
+          #ops-panel .shortcut {{ padding: 16px; }}
+          #ops-panel .shortcut .value {{ display: block; margin-bottom: 6px; color: var(--primary); }}
+          #ops-panel .shortcut .label {{ font-weight: 450; }}
+          #ops-panel .grid:has(.shortcut) {{ grid-template-columns: repeat(3,minmax(0,1fr)); }}
           section {{ margin-bottom: 28px; }}
           .login-shell {{
             max-width: 720px;
@@ -138,7 +171,6 @@ def render_admin_page() -> str:
             border-radius: 8px;
             background: var(--surface);
           }}
-          .authenticated .login-shell {{ max-width: none; margin: 0 0 24px; padding: 20px 24px; }}
           .authenticated #login-form, .authenticated .login-copy {{ display: none; }}
           #clear-token {{ display: none; }}
           .authenticated #clear-token {{ display: inline-flex; }}
@@ -197,20 +229,11 @@ def render_admin_page() -> str:
           button.compact {{ min-height: 38px; padding: 0 12px; font-size: 14px; }}
           .actions {{ display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }}
           .toolbar {{ display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; align-items: center; }}
-          .admin-nav {{
-            position: sticky;
-            top: 8px;
-            z-index: 2;
-            display: grid;
-            grid-template-columns: repeat(7, minmax(112px, 1fr));
-            padding: 8px;
-            margin-bottom: 20px;
-            border: 1px solid var(--outline);
-            border-radius: 8px;
-            background: rgba(28, 27, 32, .96);
-            backdrop-filter: blur(12px);
-          }}
-          .admin-nav button {{ min-height: 52px; padding: 0 10px; }}
+          .admin-nav {{ position: sticky; top: 16px; display: grid; gap: 6px; }}
+          .admin-nav button.secondary {{ justify-content: flex-start; gap: 14px; padding: 12px 14px; background: transparent; border: 0; font-size: 15px; font-weight: 550; }}
+          .admin-nav button.secondary:hover {{ background: var(--surface-high); }}
+          .admin-nav button.secondary.active {{ background: var(--primary-container); }}
+          .admin-nav button.secondary:focus-visible {{ outline-color: var(--primary); }}
           .filters {{
             display: grid;
             grid-template-columns: minmax(180px, 1fr) minmax(160px, 220px) minmax(160px, 220px) auto;
@@ -231,13 +254,15 @@ def render_admin_page() -> str:
             padding: 16px;
             background: var(--surface);
           }}
-          .card:nth-child(3n+2) {{ background: #192321; border-color: #334844; }}
           .label {{ color: var(--muted); font-size: 13px; margin-bottom: 8px; }}
           .value {{ font-size: 26px; font-weight: 750; overflow-wrap: anywhere; }}
           .small .value {{ font-size: 16px; font-weight: 650; line-height: 1.4; }}
           .table-wrap {{ overflow-x: auto; border: 1px solid var(--outline); border-radius: 8px; background: var(--surface); }}
-          table, .admin-table {{ width: 100%; min-width: 980px; border-collapse: collapse; margin: 0; }}
-          th, td {{ border-bottom: 1px solid var(--outline); padding: 12px 10px; text-align: left; vertical-align: top; }}
+          table, .admin-table {{ width: 100%; min-width: 820px; border-collapse: collapse; margin: 0; font-size: 14px; font-variant-numeric: tabular-nums; }}
+          th, td {{ border-bottom: 1px solid var(--outline); padding: 14px 10px; text-align: left; vertical-align: middle; }}
+          thead {{ background: var(--surface-high); }}
+          td small {{ display: block; color: var(--muted); margin-top: 5px; }}
+          td[data-label="Email"] {{ min-width: 145px; }}
           tr:last-child td {{ border-bottom: 0; }}
           tbody tr:hover {{ background: rgba(208, 188, 255, .05); }}
           th {{ color: var(--muted); font-size: 12px; font-weight: 750; text-transform: uppercase; }}
@@ -257,7 +282,11 @@ def render_admin_page() -> str:
           .shortcut {{ display: block; text-align: left; background: var(--surface); color: var(--text); white-space: normal; }}
           .shortcut:hover, .shortcut:focus-visible {{ border-color: var(--primary); background: var(--primary-container); }}
           @media (max-width: 1060px) {{
-            .admin-nav {{ grid-template-columns: repeat(4, minmax(120px, 1fr)); }}
+            .authenticated main {{ display: block; }}
+            .authenticated #open-menu {{ display: inline-flex; }}
+            .admin-nav {{ position: static; grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+            .admin-nav:not(.open), .brand {{ display: none; }}
+            #status-grid {{ grid-template-columns: repeat(2, minmax(0,1fr)); }}
             .filters {{ grid-template-columns: 1fr 1fr; }}
           }}
           @media (max-width: 720px) {{
@@ -266,7 +295,15 @@ def render_admin_page() -> str:
             h1 {{ font-size: 24px; }}
             h2 {{ font-size: 20px; }}
             .product-mark {{ width: 42px; height: 42px; }}
-            .admin-nav {{ position: static; grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+            .admin-nav button.secondary {{ padding: 8px; gap: 6px; font-size: 13px; }}
+            #ops-panel .grid:has(.shortcut) {{ grid-template-columns: repeat(2,minmax(0,1fr)); }}
+            .authenticated h1 {{ font-size: 18px; }}
+            #clear-token span, .authenticated #message.ok {{ display: none !important; }}
+            #clear-token, #open-menu {{ padding: 0 12px; }}
+            .authenticated #login-section {{ gap: 8px; }}
+            .authenticated #message {{ order: 4; width: 100%; }}
+            .admin-table, .admin-table tbody {{ display: block; }}
+            td[data-label="Email"] {{ min-width: 0; }}
             .filters {{ grid-template-columns: 1fr; padding: 12px; }}
             .filters > div:empty {{ display: none; }}
             .actions > button, .actions > .button-link {{ flex: 1 1 150px; }}
@@ -287,13 +324,17 @@ def render_admin_page() -> str:
             .admin-actions {{ flex-wrap: wrap; }}
           }}
           @media (max-width: 420px) {{
-            .grid {{ grid-template-columns: 1fr; }}
+            .grid, #ops-panel .grid:has(.shortcut), .admin-nav {{ grid-template-columns: 1fr; }}
+            #status-grid .card {{ padding: 10px; }}
+            .small .value {{ font-size: 14px; }}
+            .admin-table td:last-child:has(.admin-actions) {{ grid-template-columns: 1fr; }}
           }}
         </style>
       </head>
       <body>
         <main>
           <section id="login-section" class="login-shell">
+            <button type="button" class="secondary" id="open-menu" aria-label="Разделы" aria-controls="sections" aria-expanded="false">{icon("menu")}</button>
             <div class="title-row">
               <div>
                 <div class="eyebrow">Список покупок</div>
@@ -312,11 +353,23 @@ def render_admin_page() -> str:
                 <button type="submit">Войти</button>
               </div>
             </form>
-            <button type="button" class="secondary" id="clear-token">Выйти</button>
+            <button type="button" class="secondary" id="clear-token" aria-label="Выйти">{icon("log-out")}<span>Выйти</span></button>
           </section>
+          <aside id="sidebar">
+            <div class="brand">{icon("shopping-bag")} Покупки</div>
+            <nav id="sections" class="toolbar admin-nav" aria-label="Разделы администрирования">
+              <button type="button" class="secondary active" data-admin-view="home">{icon("layout-dashboard")}Обзор</button>
+              <button type="button" class="secondary" data-admin-view="users">{icon("users")}Пользователи</button>
+              <button type="button" class="secondary" data-admin-view="lists">{icon("list-checks")}Списки</button>
+              <button type="button" class="secondary" data-admin-view="invites">{icon("link")}Приглашения</button>
+              <button type="button" class="secondary" data-admin-view="system">{icon("server")}Система</button>
+              <button type="button" class="secondary" data-admin-view="logs">{icon("scroll-text")}Логи</button>
+              <button type="button" class="secondary" data-admin-view="diagnostics">{icon("activity")}Диагностика</button>
+            </nav>
+          </aside>
 
           <section id="status-section" class="hidden">
-            <h2>Состояние сервера</h2>
+            <h2>Состояние сервера <span id="db-state" class="badge"></span></h2>
             <div class="grid" id="status-grid"></div>
             <div class="actions">
               <button type="button" id="refresh">Обновить</button>
@@ -327,16 +380,6 @@ def render_admin_page() -> str:
           </section>
 
           <section id="ops-section" class="hidden">
-            <h2>Администрирование</h2>
-            <div class="toolbar admin-nav" aria-label="Разделы администрирования">
-              <button type="button" class="secondary active" data-admin-view="home">Главная</button>
-              <button type="button" class="secondary" data-admin-view="users">Пользователи</button>
-              <button type="button" class="secondary" data-admin-view="lists">Списки</button>
-              <button type="button" class="secondary" data-admin-view="invites">Приглашения</button>
-              <button type="button" class="secondary" data-admin-view="system">Система</button>
-              <button type="button" class="secondary" data-admin-view="logs">Логи</button>
-              <button type="button" class="secondary" data-admin-view="diagnostics">Диагностика</button>
-            </div>
             <div id="ops-panel">
               <p>Выберите раздел администрирования.</p>
             </div>
@@ -432,8 +475,16 @@ def render_admin_page() -> str:
             return text ? `?${{text}}` : "";
           }}
 
+          const openMenu = document.querySelector("#open-menu");
+          const sections = document.querySelector("#sections");
+          openMenu.onclick = () => openMenu.setAttribute("aria-expanded", sections.classList.toggle("open"));
+
           function setActiveView(view) {{
+            sections.classList.remove("open");
+            openMenu.setAttribute("aria-expanded", "false");
+            statusSection.classList.toggle("hidden", view !== "home" || !document.body.classList.contains("authenticated"));
             document.querySelectorAll("[data-admin-view]").forEach((button) => {{
+              button.setAttribute("aria-current", button.dataset.adminView === view ? "page" : "false");
               button.classList.toggle("active", button.dataset.adminView === view);
             }});
           }}
@@ -450,7 +501,7 @@ def render_admin_page() -> str:
                   ["logs", "Логи", "События сервера"],
                   ["diagnostics", "Диагностика", "Сводка и отчёт"]
                 ].map(([view, title, detail]) => `<button class="card small shortcut" data-shortcut="${{view}}">
-                  <span class="value">${{title}}</span><br><span class="label">${{detail}}</span>
+                  <span class="value">${{title}}</span><span class="label">${{detail}}</span>
                 </button>`).join("")}}
               </div>`;
           }}
@@ -458,14 +509,11 @@ def render_admin_page() -> str:
           function renderUsers(data, filters = {{}}) {{
             const rows = data.users.map((user) => `
               <tr>
-                <td data-label="Email">${{escapeHtml(user.email)}}</td>
-                <td data-label="Admin"><span class="badge${{user.is_admin ? " warn" : ""}}">${{user.is_admin ? "да" : "нет"}}</span></td>
-                <td data-label="Статус"><span class="badge${{user.is_active ? " ok" : " error"}}">${{user.is_active ? "активен" : "отключен"}}</span></td>
-                <td data-label="Создан">${{escapeHtml(formatDate(user.created_at))}}</td>
-                <td data-label="Последний вход">${{escapeHtml(formatDate(user.last_login_at))}}</td>
-                <td data-label="Версия приложения">${{escapeHtml([user.last_client_app, user.last_client_version, user.last_client_version_code].filter(Boolean).join(" ")) || "—"}}</td>
-                <td data-label="Платформа">${{escapeHtml([user.last_client_platform, user.last_client_os_version].filter(Boolean).join(" ")) || "—"}}</td>
-                <td data-label="Последний запуск">${{escapeHtml(formatDate(user.last_client_seen_at))}}</td>
+                <td data-label="Email">${{escapeHtml(user.email)}}<small>${{user.is_admin ? "Администратор" : "Пользователь"}}</small></td>
+                <td data-label="Статус"><span class="badge${{user.is_active ? " ok" : " error"}}">${{user.is_active ? "Активен" : "Отключён"}}</span></td>
+                <td data-label="Последний вход">${{escapeHtml(formatDate(user.last_login_at))}}<small>Создан: ${{escapeHtml(formatDate(user.created_at))}}</small></td>
+                <td data-label="Приложение">${{escapeHtml([user.last_client_version, user.last_client_version_code].filter(Boolean).join(" · ")) || "—"}}<small>${{escapeHtml([user.last_client_platform, user.last_client_os_version].filter(Boolean).join(" "))}}</small></td>
+                <td data-label="Запуск">${{escapeHtml(formatDate(user.last_client_seen_at))}}</td>
                 <td data-label="Списков">${{user.lists_count}}</td>
                 <td data-label="Действия">
                   <div class="admin-actions">
@@ -496,8 +544,8 @@ def render_admin_page() -> str:
               </div>
               <div class="table-wrap">
               <table class="admin-table">
-                <thead><tr><th>Email</th><th>Admin</th><th>Статус</th><th>Создан</th><th>Последний вход</th><th>Версия приложения</th><th>Платформа</th><th>Последний запуск</th><th>Списков</th><th>Действия</th></tr></thead>
-                <tbody>${{rows || '<tr><td colspan="10">Пользователей нет.</td></tr>'}}</tbody>
+                <thead><tr><th>Email</th><th>Статус</th><th>Последний вход</th><th>Приложение</th><th>Запуск</th><th>Списков</th><th>Действия</th></tr></thead>
+                <tbody>${{rows || '<tr><td colspan="7">Пользователей нет.</td></tr>'}}</tbody>
               </table>
               </div>`;
           }}
@@ -672,15 +720,18 @@ def render_admin_page() -> str:
           }}
 
           function renderStatus(data) {{
+            const dbState = document.querySelector("#db-state");
+            dbState.className = "badge " + (data.database === "ok" ? "ok" : "error");
+            dbState.textContent = data.database === "ok" ? "База доступна" : "Ошибка базы";
             statusGrid.innerHTML = [
-              card("Версия API", data.version, true),
-              card("База данных", data.database === "ok" ? "доступна" : data.database, true),
-              card("Миграция", data.migration || "нет данных", true),
-              card("Время сервера", formatDate(data.server_time), true),
               card("Пользователи", data.users_count),
               card("Списки", data.lists_count),
               card("Товары", data.items_count),
               card("Куплено", data.checked_items_count),
+              card("Версия API", data.version, true),
+              card("База данных", data.database === "ok" ? "доступна" : data.database, true),
+              card("Миграция", data.migration || "нет данных", true),
+              card("Время сервера", formatDate(data.server_time), true),
               card("События истории", data.activity_events_count),
               card("Активные приглашения", data.invites_active_count),
               card("Ожидающие приглашения", data.pending_invites_count),
@@ -690,7 +741,7 @@ def render_admin_page() -> str:
               card("Регистрация", data.allow_registration ? "разрешена" : "отключена", true),
               card("Первичная настройка", data.setup_completed ? "завершена" : "не завершена", true),
             ].join("");
-            statusSection.classList.remove("hidden");
+            statusSection.classList.toggle("hidden", !document.querySelector('[data-admin-view="home"].active'));
           }}
 
           async function loadStatus() {{
