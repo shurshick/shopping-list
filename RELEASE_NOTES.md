@@ -6,6 +6,7 @@
 
 ## Где смотреть
 
+- `docs/releases/v1.7.5.md`
 - `docs/releases/v1.7.4.md`
 - `docs/releases/v1.7.3.md`
 - `docs/releases/v1.7.2.md`
