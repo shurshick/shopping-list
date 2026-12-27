@@ -143,8 +143,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.SettingsBrightness
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.isImeVisible
+
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -233,10 +233,12 @@ class MainActivity : ComponentActivity() {
             val colors = when {
                 state.deviceColors && android.os.Build.VERSION.SDK_INT >= 31 ->
                     if (useDarkTheme) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
-                useDarkTheme -> darkColorScheme(primary = Color(0xFFC9B6FF), background = Color(0xFF111116),
-                    surface = Color(0xFF1F1F26), surfaceContainer = Color(0xFF2C2C36), tertiary = Color(0xFF79DAC0))
-                else -> lightColorScheme(primary = Color(0xFF6042AD), background = Color(0xFFF3F3F8),
-                    surface = Color.White, surfaceContainer = Color(0xFFEEEDF5), tertiary = Color(0xFF006B56))
+                useDarkTheme -> darkColorScheme(primary = Color(0xFFCEFA70), onPrimary = Color(0xFF162409),
+                    background = Color(0xFF121616), surface = Color(0xFF232A29), surfaceContainer = Color(0xFF303937),
+                    onSurfaceVariant = Color(0xFFB9C9C4), tertiary = Color(0xFF96DDB8))
+                else -> lightColorScheme(primary = Color(0xFF12694E), background = Color(0xFFFAF9F4),
+                    surface = Color.White, surfaceContainer = Color(0xFFEDF2EA),
+                    onSurface = Color(0xFF172F28), onSurfaceVariant = Color(0xFF52685E), tertiary = Color(0xFF006B56))
             }
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -576,7 +578,7 @@ private fun ShoppingScreen(
     val preferences = remember { context.getSharedPreferences("display", android.content.Context.MODE_PRIVATE) }
     val listKey = "$account|${selectedList?.id}"
     val groupKey = "departments|$listKey"
-    var grouped by remember(groupKey) { mutableStateOf(preferences.getBoolean(groupKey, false)) }
+    var grouped by remember(groupKey) { mutableStateOf(preferences.getBoolean(groupKey, true)) }
     var ordering by remember(listKey) { mutableStateOf(false) }
     var cleaning by remember(listKey) { mutableStateOf(false) }
     val overrides = remember(listKey) { mutableStateMapOf<String, String>() }
@@ -586,11 +588,19 @@ private fun ShoppingScreen(
         return overrides[key] ?: preferences.getString(key, null) ?: suggestedDepartment(name)
     }
     val syncWarning = state.isOffline || state.pendingOperationCount > 0
-    var compact by remember { mutableStateOf(preferences.getBoolean("compact", true)) }
+    var compact by remember { mutableStateOf(preferences.getBoolean("compact", false)) }
+    var adding by rememberSaveable(listKey) { mutableStateOf(false) }
+    BackHandler(enabled = adding && !settingsDialogOpen) { adding = false }
+    var current by rememberSaveable(listKey) { mutableStateOf<String?>(null) }
+    fun changeView(small: Boolean) {
+        compact = small
+        ordering = false
+        preferences.edit().putBoolean("compact", small).apply()
+    }
     var collapse by remember { mutableStateOf(preferences.getBoolean("collapse", true)) }
     val colorIndex = selectedList?.let { styles[it.id].color } ?: 0
     val accent by animateColorAsState(
-        if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) badgeColors[colorIndex] else strongColors[colorIndex],
+        if (colorIndex == 0) MaterialTheme.colorScheme.primary else if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) badgeColors[colorIndex] else strongColors[colorIndex],
         label = "list accent")
     var frequentOpen by remember(selectedList?.id, state.widgetOpenCount) { mutableStateOf(false) }
     val visibleItems = remember(selectedList?.items, state.manualOrder) {
@@ -606,6 +616,15 @@ private fun ShoppingScreen(
     }
     val activeItems = remember(visibleItems) { visibleItems.filterNot { it.is_checked } }
     val purchasedItems = remember(visibleItems) { visibleItems.filter { it.is_checked } }
+    val route = grouped && !compact && !ordering
+    val groups = activeItems.groupBy { if (route) department(it.name) else "" }
+    val stops = departments.filter { it in groups }
+    val focus = stops.firstOrNull { departments.indexOf(it) >= departments.indexOf(current) } ?: stops.firstOrNull()
+    val nextStop = if (stops.size > 1) stops[(stops.indexOf(focus) + 1) % stops.size] else null
+    LaunchedEffect(focus, compact, ordering) {
+        if (route) current = focus
+        scroll.scrollToItem(0)
+    }
 
     LaunchedEffect(appUpdateInfo?.latestVersion) {
         if (appUpdateInfo != null) {
@@ -634,7 +653,7 @@ private fun ShoppingScreen(
         SettingsScreen(
             compact = compact,
             collapse = collapse,
-            onCompact = { compact = it; preferences.edit().putBoolean("compact", it).apply() },
+            onCompact = ::changeView,
             onCollapse = { collapse = it; preferences.edit().putBoolean("collapse", it).apply() },
             serverUrl = state.serverUrl,
             useTestServer = state.useTestServer,
@@ -658,9 +677,8 @@ private fun ShoppingScreen(
 
     Scaffold(
         bottomBar = {
-            Surface(shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 14.dp).padding(top = 12.dp)) {
+            Surface(color = MaterialTheme.colorScheme.background) {
+                Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 14.dp, vertical = 6.dp)) {
                     if (syncWarning) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(listOfNotNull(if (state.isOffline) "Нет связи" else null,
@@ -674,41 +692,62 @@ private fun ShoppingScreen(
                         drafts.SaveableStateProvider("$account|${selectedList.id}") {
                             var itemName by rememberSaveable { mutableStateOf("") }
                             var quantity by rememberSaveable { mutableStateOf("") }
-                            ItemCreateCard(
-                                accent = accent,
-                                onFrequent = { frequentOpen = true; onLoadActivity() },
-                                itemName = itemName,
-                                quantity = quantity,
-                                catalog = state.productCatalog,
-                                onItemName = { itemName = it },
-                                onQuantity = { quantity = it },
-                                onPickSuggestion = { itemName = it },
-                                onAdd = {
-                                    val normalizedItemName = itemName.trim()
-                                    if (normalizedItemName.isNotBlank()) {
-                                        onCreateItem(normalizedItemName, quantity.trim(), state.mergeDuplicateItems)
+                            if (adding) {
+                                LaunchedEffect(Unit) { itemNameFocusRequester.requestFocus(); keyboardController?.show() }
+                                ItemCreateCard(
+                                    accent = accent,
+                                    itemName = itemName,
+                                    quantity = quantity,
+                                    catalog = state.productCatalog,
+                                    onItemName = { itemName = it },
+                                    onQuantity = { quantity = it },
+                                    onPickSuggestion = { itemName = it },
+                                    onAdd = {
+                                        val normalizedItemName = itemName.trim()
+                                        if (normalizedItemName.isNotBlank()) {
+                                            onCreateItem(normalizedItemName, quantity.trim(), state.mergeDuplicateItems)
+                                            itemName = ""
+                                            quantity = ""
+                                            itemNameFocusRequester.requestFocus()
+                                            keyboardController?.show()
+                                        }
+                                    },
+                                    focusRequester = itemNameFocusRequester,
+                                    onClear = {
                                         itemName = ""
-                                        quantity = ""
                                         itemNameFocusRequester.requestFocus()
                                         keyboardController?.show()
                                     }
-                                },
-                                focusRequester = itemNameFocusRequester,
-                                onClear = {
-                                    itemName = ""
-                                    itemNameFocusRequester.requestFocus()
-                                    keyboardController?.show()
-                                }
-                            )
+                                )
+                            }
                         }
                     }
-                    if (!WindowInsets.isImeVisible) {
-                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            DockAction(R.drawable.dock_lists, "Списки") { selectListDialogOpen = true }
-                            DockAction(R.drawable.dock_controls, "Действия со списком", selectedList != null) { listMenuOpen = true }
-                            DockAction(R.drawable.dock_sync, "Обновить", !state.isLoading, onClick = onSync)
-                            DockAction(R.drawable.dock_menu, "Меню") { menuOpen = true }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({ listMenuOpen = true }, enabled = selectedList != null) {
+                            Icon(Icons.Default.Settings, "Управление списком")
+                        }
+                        val advance = route && nextStop != null && !adding
+                        Button(onClick = {
+                            when {
+                                selectedList == null -> selectListDialogOpen = true
+                                adding -> { keyboardController?.hide(); adding = false }
+                                advance -> current = nextStop
+                                else -> adding = true
+                            }
+                        }, modifier = Modifier.weight(1f).heightIn(min = 52.dp), shape = RoundedCornerShape(18.dp),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = accent, contentColor = if (accent.luminance() > 0.4f) Color.Black else Color.White)) {
+                            Icon(when { adding -> Icons.Default.Check; advance -> Icons.Default.ChevronRight; else -> Icons.Default.Add }, null)
+                            Text(when {
+                                selectedList == null -> "Мои списки"
+                                adding -> "Готово"
+                                advance -> "Дальше"
+                                else -> "Добавить товар"
+                            }, Modifier.padding(start = 6.dp), fontWeight = FontWeight.Bold)
+                        }
+                        if (advance) IconButton({ adding = true }) { Icon(Icons.Default.Add, "Добавить товар") }
+                        else IconButton({ frequentOpen = true; onLoadActivity() }, enabled = selectedList != null) {
+                            Icon(Icons.Default.Star, "Часто покупаемые")
                         }
                     }
                 }
@@ -726,21 +765,25 @@ private fun ShoppingScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
         ) {
             item {
-                Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-                    .clickable(role = Role.Button, onClickLabel = "Выбрать список") { selectListDialogOpen = true }
-                    .padding(horizontal = 4.dp, vertical = 6.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(badgeIcons[selectedList?.let { styles[it.id].icon } ?: 0], null, Modifier.size(20.dp), tint = accent)
-                        Text("Мои списки", Modifier.padding(horizontal = 6.dp), color = accent,
-                            style = MaterialTheme.typography.labelLarge)
-                        Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp), tint = accent)
-                        if (total > 0) Text("Куплено $done из $total", Modifier.weight(1f),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable { selectListDialogOpen = true },
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(badgeIcons[selectedList?.let { styles[it.id].icon } ?: 0], null, Modifier.size(22.dp), tint = accent)
+                            Text("Мои списки", Modifier.padding(horizontal = 6.dp), color = accent, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp), tint = accent)
+                        }
+                        IconButton(onClick = onSync, enabled = !state.isLoading) { Icon(Icons.Default.Refresh, "Обновить") }
+                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "Меню") }
                     }
-                    Text(selectedList?.name ?: "Покупки", maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(vertical = 6.dp),
-                        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(selectedList?.name ?: "Покупки", maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).clickable { selectListDialogOpen = true }.padding(vertical = 8.dp),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontFamily = if (compact) androidx.compose.ui.text.font.FontFamily.Serif else null,
+                            fontWeight = if (compact) FontWeight.Normal else FontWeight.Bold)
+                        if (total > 0) Text("$done из $total", color = accent, fontWeight = FontWeight.Bold)
+                    }
                     if (total > 0) LinearProgressIndicator(progress = { progress }, color = accent,
                         trackColor = accent.copy(alpha = 0.14f),
                         modifier = Modifier.fillMaxWidth().height(5.dp), drawStopIndicator = {})
@@ -763,29 +806,45 @@ private fun ShoppingScreen(
                 if (activeItems.isNotEmpty()) {
                     item {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            ProductHeading("Купить", activeItems.size, accent)
-                            Spacer(Modifier.weight(1f))
-                            if (grouped || ordering) TextButton(onClick = {
-                                if (ordering) ordering = false else {
-                                    grouped = false
-                                    preferences.edit().putBoolean(groupKey, false).apply()
-                                }
-                            }) { Text(if (ordering) "Готово" else "Без групп") }
+                            if (!route) ProductHeading("Купить", activeItems.size, accent)
+                            else Text(focus.orEmpty(), Modifier.weight(1f), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            if (!route) Spacer(Modifier.weight(1f))
+                            TextButton(onClick = {
+                                if (ordering) ordering = false else changeView(!compact)
+                            }) { Text(if (ordering) "Готово" else if (!compact) "Компактно" else if (grouped) "По отделам" else "Крупно") }
                         }
                     }
-                    val groups = activeItems.groupBy { if (grouped) department(it.name) else "" }
-                    groups.entries.sortedBy { departments.indexOf(it.key) }.forEach { (title, products) ->
-                        if (grouped) item { ListSectionHeader(title, accent) }
+                    groups.filterKeys { !route || it == focus }.values.forEach { products ->
                         items(products, key = { it.id }) { item ->
                             ReorderableItem(reorder, key = item.id) { dragging ->
-                                ShoppingItemRow(modifier = Modifier, compact = compact, accent = accent,
+                                ShoppingItemRow(modifier = Modifier.padding(bottom = if (compact || ordering) 0.dp else 9.dp), compact = compact || ordering, accent = accent,
                                     item = item, first = item == products.first(), last = item == products.last(),
-                                    handle = if (!grouped && products.size > 1) Modifier.longPressDraggableHandle() else null,
+                                    handle = if (!route && products.size > 1) Modifier.longPressDraggableHandle() else null,
                                     move = if (ordering) { step ->
                                         products.getOrNull(products.indexOf(item) + step)?.let { onMove(selectedList.id, item.id, it.id) }
                                     } else null,
                                     dragging = dragging, onToggleItem = onToggleItem, onDeleteItem = onDeleteItem,
                                     onEditItem = { editingItem = it })
+                            }
+                        }
+                    }
+                    if (route && nextStop != null) {
+                        item { ListSectionHeader("Следующие отделы", MaterialTheme.colorScheme.onSurfaceVariant) }
+                        val start = stops.indexOf(nextStop)
+                        (stops.drop(start) + stops.take(start)).filterNot { it == focus }.forEach { title ->
+                            item {
+                                val rest = groups.getValue(title)
+                                Row(Modifier.fillMaxWidth().clickable { current = title }.padding(vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(title, fontWeight = FontWeight.Bold)
+                                        Text(rest.joinToString { it.name }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(rest.size.toString(), Modifier.padding(horizontal = 10.dp))
+                                    Icon(Icons.Default.ChevronRight, null)
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
                         }
                     }
@@ -801,7 +860,7 @@ private fun ShoppingScreen(
                         }
                     }
                     if (expanded) items(purchasedItems, key = { it.id }) { item ->
-                        ShoppingItemRow(modifier = Modifier.animateItem(), compact = compact, accent = accent,
+                        ShoppingItemRow(modifier = Modifier.animateItem().padding(bottom = if (compact) 0.dp else 9.dp), compact = compact, accent = accent,
                             item = item, first = item == purchasedItems.first(), last = item == purchasedItems.last(),
                             onToggleItem = onToggleItem,
                             onDeleteItem = onDeleteItem,
@@ -846,14 +905,15 @@ private fun ShoppingScreen(
         expanded = listMenuOpen,
         manual = state.manualOrder.isNotEmpty(),
         onResetOrder = { listMenuOpen = false; onResetOrder() },
-        grouped = grouped,
+        grouped = grouped && !compact,
         onGroup = {
-            grouped = !grouped
+            grouped = !grouped || compact
+            if (grouped) changeView(false)
             ordering = false
             preferences.edit().putBoolean(groupKey, grouped).apply()
             listMenuOpen = false
         },
-        onOrder = if (activeItems.size > 1 && !grouped) ({
+        onOrder = if (activeItems.size > 1) ({
             ordering = true
             listMenuOpen = false
         }) else null,
@@ -1163,20 +1223,6 @@ private fun MenuAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     }
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-private fun androidx.compose.foundation.layout.RowScope.DockAction(
-    @DrawableRes icon: Int, label: String, enabled: Boolean = true, onClick: () -> Unit
-) {
-    val context = LocalContext.current
-    Box(Modifier.weight(1f).height(48.dp).clip(CircleShape)
-        .combinedClickable(onLongClick = { android.widget.Toast.makeText(context, label, android.widget.Toast.LENGTH_SHORT).show() },
-            enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center) {
-        Image(painterResource(icon), contentDescription = label, modifier = Modifier.size(32.dp),
-            alpha = if (enabled) 1f else 0.4f)
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1330,7 +1376,7 @@ private fun ShoppingItemRow(
     )
     val top = if (first) 22.dp else 0.dp
     val bottom = if (last) 22.dp else 0.dp
-    val shape = RoundedCornerShape(top, top, bottom, bottom)
+    val shape = if (!compact) RoundedCornerShape(18.dp) else RoundedCornerShape(top, top, bottom, bottom)
     SwipeToDismissBox(state = swipe, modifier = modifier.clip(shape), enableDismissFromStartToEnd = false,
         backgroundContent = {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer).padding(end = 16.dp),
@@ -1340,19 +1386,35 @@ private fun ShoppingItemRow(
         }) {
         Column(Modifier.fillMaxWidth().then(handle ?: Modifier).background(MaterialTheme.colorScheme.surface)
             .background(if (dragging) accent.copy(alpha = 0.16f) else Color.Transparent)) {
-            Row(Modifier.padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!compact) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 84.dp).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).clickable(onClickLabel = "Изменить товар") { onEditItem(item) }
+                        .padding(horizontal = 6.dp, vertical = 14.dp)) {
+                        Text(item.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                            textDecoration = if (item.is_checked) TextDecoration.LineThrough else null)
+                        if (item.quantity.isNotBlank()) Text(item.quantity, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box(Modifier.size(60.dp).toggleable(item.is_checked, role = Role.Checkbox,
+                        onValueChange = { onToggleItem(item.id, it) }).semantics { contentDescription = item.name },
+                        contentAlignment = Alignment.Center) {
+                        Icon(if (item.is_checked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            null, Modifier.size(36.dp), tint = accent)
+                    }
+                }
+            } else Row(Modifier.padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (move != null) {
                     Icon(Icons.Default.DragIndicator, "Перетащить", Modifier.size(48.dp).padding(12.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else Box(Modifier.size(if (compact) 48.dp else 68.dp).toggleable(value = item.is_checked, role = Role.Checkbox,
+                } else Box(Modifier.size(48.dp).toggleable(value = item.is_checked, role = Role.Checkbox,
                     onValueChange = { onToggleItem(item.id, it) }).semantics { contentDescription = item.name },
                     contentAlignment = Alignment.Center) {
                     Icon(if (item.is_checked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                        null, Modifier.size(if (compact) 24.dp else 32.dp), tint = tint)
+                        null, Modifier.size(24.dp), tint = tint)
                 }
-                Row(Modifier.weight(1f).clickable(onClickLabel = "Изменить товар") { onEditItem(item) }.padding(vertical = if (compact) 6.dp else 13.dp, horizontal = 2.dp),
+                Row(Modifier.weight(1f).clickable(onClickLabel = "Изменить товар") { onEditItem(item) }.padding(vertical = 6.dp, horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(item.name, modifier = Modifier.weight(1f), style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                    Text(item.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                         color = if (item.is_checked) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f) else MaterialTheme.colorScheme.onSurface,
                         textDecoration = if (item.is_checked) TextDecoration.LineThrough else TextDecoration.None)
                     if (move == null && item.quantity.isNotBlank()) {
@@ -1368,7 +1430,7 @@ private fun ShoppingItemRow(
                     IconButton(enabled = !last, onClick = { move(1) }) { Icon(Icons.Default.ExpandMore, "Ниже") }
                 }
             }
-            if (!last) HorizontalDivider(Modifier.padding(start = if (compact) 54.dp else 64.dp, end = 16.dp),
+            if (compact && !last) HorizontalDivider(Modifier.padding(start = if (compact) 54.dp else 64.dp, end = 16.dp),
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f))
         }
     }
@@ -1377,7 +1439,7 @@ private fun ShoppingItemRow(
 @Composable
 private fun ItemCreateCard(
     accent: Color,
-    onFrequent: () -> Unit,
+
     itemName: String,
     quantity: String,
     catalog: List<String>,
@@ -1406,8 +1468,7 @@ private fun ItemCreateCard(
     )
     val narrow = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 360
     val clearIcon: (@Composable () -> Unit)? = when {
-        itemName.isEmpty() -> ({ IconButton(onClick = onFrequent) { Icon(Icons.Default.Star, "Часто покупаемые", tint = accent) } })
-        narrow -> null
+        itemName.isEmpty() || narrow -> null
         else -> ({ IconButton(onClick = onClear) { Icon(Icons.Default.Close, "Очистить поле") } })
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2418,6 +2479,7 @@ private fun CatalogDialog(
     var productName by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
         title = { Text("Справочник товаров") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2447,6 +2509,11 @@ private fun CatalogDialog(
                                 .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val art = productArt(product)
+                            if (art != null) Image(painterResource(art), null, Modifier.size(44.dp))
+                            else Icon(Icons.Default.Storefront, null, Modifier.size(44.dp).padding(9.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(10.dp))
                             Text(product, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                             IconButton(onClick = { onRemove(product) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Удалить")
