@@ -6,6 +6,8 @@
 
 ## Где смотреть
 
+- [2.1.0](docs/releases/v2.1.0.md)
+
 - [2.0.0](docs/releases/v2.0.0.md)
 
 - [1.8.0](docs/releases/v1.8.0.md)
