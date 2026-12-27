@@ -32,6 +32,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -73,7 +78,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.automirrored.filled.ListAlt
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.toggleable
@@ -98,8 +103,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import com.shoppinglist.mobile.ui.sessionUserId
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Settings
@@ -114,6 +117,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -222,8 +227,10 @@ class MainActivity : ComponentActivity() {
             val colors = when {
                 state.deviceColors && android.os.Build.VERSION.SDK_INT >= 31 ->
                     if (useDarkTheme) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
-                useDarkTheme -> darkColorScheme(primary = Color(0xFFC9B6FF), tertiary = Color(0xFF79DAC0))
-                else -> lightColorScheme(primary = Color(0xFF6042AD), tertiary = Color(0xFF006B56))
+                useDarkTheme -> darkColorScheme(primary = Color(0xFFC9B6FF), background = Color(0xFF111116),
+                    surface = Color(0xFF1F1F26), surfaceContainer = Color(0xFF2C2C36), tertiary = Color(0xFF79DAC0))
+                else -> lightColorScheme(primary = Color(0xFF6042AD), background = Color(0xFFF3F3F8),
+                    surface = Color.White, surfaceContainer = Color(0xFFEEEDF5), tertiary = Color(0xFF006B56))
             }
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -416,7 +423,11 @@ private fun LoginScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.Center
     ) {
-        Text("Список покупок", style = MaterialTheme.typography.headlineMedium)
+        if (LocalConfiguration.current.screenHeightDp / LocalDensity.current.fontScale >= 560) {
+            GroceryBag(Modifier.background(badgeColors.first(), MaterialTheme.shapes.extraLarge).padding(5.dp).size(74.dp))
+            Spacer(Modifier.height(16.dp))
+        }
+        Text("Список покупок", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text("Войдите или создайте аккаунт", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
         OutlinedTextField(
@@ -460,9 +471,9 @@ private fun LoginScreen(
             singleLine = true
         )
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { onLogin(false) }, enabled = !state.isLoading) { Text("Войти") }
-            OutlinedButton(onClick = { onLogin(true) }, enabled = !state.isLoading,
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(modifier = Modifier.fillMaxWidth(), onClick = { onLogin(false) }, enabled = !state.isLoading) { Text("Войти") }
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { onLogin(true) }, enabled = !state.isLoading,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) { Text("Регистрация") }
         }
         state.message?.let {
@@ -610,9 +621,9 @@ private fun ShoppingScreen(
 
     Scaffold(
         bottomBar = {
-            Surface(shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer, shadowElevation = 3.dp) {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 12.dp).padding(top = 12.dp)) {
+            Surface(shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
+                Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 14.dp).padding(top = 12.dp)) {
                     if (state.canUndoDelete) DeletedItemUndoCard(onUndo = onUndoDeleteItem)
                     if (selectedList != null) {
                         drafts.SaveableStateProvider("$account|${selectedList.id}") {
@@ -646,11 +657,12 @@ private fun ShoppingScreen(
                         }
                     }
                     if (!WindowInsets.isImeVisible) {
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            DockAction(Icons.AutoMirrored.Filled.ListAlt, "Списки") { selectListDialogOpen = true }
-                            DockAction(Icons.Default.Tune, "Управление", selectedList != null) { listMenuOpen = true }
-                            DockAction(Icons.Default.Refresh, "Обновить", !state.isLoading, onClick = onSync)
-                            DockAction(Icons.Default.Menu, "Меню") { menuOpen = true }
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            DockAction(R.drawable.dock_lists, "Списки") { selectListDialogOpen = true }
+                            DockAction(R.drawable.dock_controls, "Действия со списком", selectedList != null) { listMenuOpen = true }
+                            DockAction(R.drawable.dock_sync, "Обновить", !state.isLoading, onClick = onSync)
+                            DockAction(R.drawable.dock_menu, "Меню") { menuOpen = true }
                         }
                     }
                 }
@@ -665,28 +677,40 @@ private fun ShoppingScreen(
                     alpha = entrance.value
                     translationY = (1f - entrance.value) * 10.dp.toPx()
                 },
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 4.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
         ) {
             item {
-                Row(Modifier.fillMaxWidth().clickable(enabled = selectedList != null, role = Role.Button,
-                    onClickLabel = "Выбрать список") { selectListDialogOpen = true }.padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    if (selectedList != null) ListBadge(styles[selectedList.id])
-                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                val ink = Color(0xFF221D32)
+                val wide = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale >= 340
+                val style = selectedList?.let { styles[it.id] }
+                Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge)
+                    .background(badgeColors[colorIndex])
+                    .clickable(role = Role.Button, onClickLabel = "Выбрать список") { selectListDialogOpen = true }
+                    .padding(horizontal = 20.dp, vertical = 16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(badgeIcons[style?.icon ?: 0], null, Modifier.size(18.dp), tint = ink)
+                                Text("Мои списки", Modifier.padding(horizontal = 6.dp), color = ink,
+                                    style = MaterialTheme.typography.labelLarge)
+                                Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp), tint = ink)
+                            }
                             Text(selectedList?.name ?: "Покупки", maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                            if (selectedList != null) Icon(Icons.Default.ExpandMore, null, tint = accent)
+                                modifier = Modifier.padding(top = 6.dp), color = ink,
+                                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                         }
-                        if (total > 0) Text("Куплено $done из $total", style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (wide) GroceryBag()
                     }
-                    if (total > 0 && LocalDensity.current.fontScale <= 1.35f) Box(contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(52.dp),
-                            color = accent, trackColor = MaterialTheme.colorScheme.surfaceVariant)
-                        Text("${done * 100 / total}%", style = MaterialTheme.typography.labelMedium)
+                    if (total > 0) {
+                        Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("Куплено $done из $total", Modifier.weight(1f), color = ink,
+                                style = MaterialTheme.typography.labelLarge)
+                            Text("${done * 100 / total}%", color = ink, fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge)
+                        }
+                        LinearProgressIndicator(progress = { progress }, color = ink, trackColor = ink.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth().height(6.dp), drawStopIndicator = {})
                     }
                 }
             }
@@ -705,11 +729,11 @@ private fun ShoppingScreen(
 
             if (selectedList != null) {
                 if (activeItems.isNotEmpty()) {
-                    item { ListSectionHeader("Купить · ${activeItems.size}", accent) }
+                    item { ProductHeading("Купить", activeItems.size, accent) }
                     items(activeItems, key = { it.id }) { item ->
                         ReorderableItem(reorder, key = item.id) { dragging ->
                             ShoppingItemRow(modifier = Modifier, compact = compact, accent = accent,
-                                item = item,
+                                item = item, first = item == activeItems.first(), last = item == activeItems.last(),
                                 handle = if (activeItems.size > 1) Modifier.longPressDraggableHandle() else null,
                                 dragging = dragging,
                                 onToggleItem = onToggleItem,
@@ -721,16 +745,16 @@ private fun ShoppingScreen(
 
                 if (purchasedItems.isNotEmpty()) {
                     item {
-                        Row(Modifier.fillMaxWidth().clickable { expansion = !expanded }.padding(vertical = 8.dp),
+                        Row(Modifier.fillMaxWidth().clickable { expansion = !expanded },
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            ListSectionHeader("Куплено · $done", accent)
+                            ProductHeading("Куплено", done, MaterialTheme.colorScheme.onSurfaceVariant)
                             Icon(Icons.Default.ExpandMore, if (expanded) "Свернуть" else "Развернуть",
                                 modifier = Modifier.graphicsLayer { rotationZ = arrow }, tint = accent)
                         }
                     }
                     if (expanded) items(purchasedItems, key = { it.id }) { item ->
                         ShoppingItemRow(modifier = Modifier.animateItem(), compact = compact, accent = accent,
-                            item = item,
+                            item = item, first = item == purchasedItems.first(), last = item == purchasedItems.last(),
                             onToggleItem = onToggleItem,
                             onDeleteItem = onDeleteItem,
                             onEditItem = { editingItem = it }
@@ -816,30 +840,18 @@ private fun ShoppingScreen(
         }
     )
     ActionSheet(menuOpen, { menuOpen = false }, "Меню") {
-        DropdownMenuItem(
-            text = { Text("Справочник товаров") },
-            leadingIcon = { Icon(Icons.Default.Storefront, contentDescription = null) },
-            onClick = {
-                menuOpen = false
-                catalogDialogOpen = true
-            }
-        )
-        DropdownMenuItem(
-            text = { Text("Настройки") },
-            leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
-            onClick = {
-                menuOpen = false
-                settingsDialogOpen = true
-            }
-        )
-        DropdownMenuItem(
-            text = { Text("О приложении") },
-            leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
-            onClick = {
-                menuOpen = false
-                aboutDialogOpen = true
-            }
-        )
+        MenuAction(Icons.Default.Storefront, "Справочник товаров") {
+            menuOpen = false
+            catalogDialogOpen = true
+        }
+        MenuAction(Icons.Default.Settings, "Настройки") {
+            menuOpen = false
+            settingsDialogOpen = true
+        }
+        MenuAction(Icons.Default.Info, "О приложении") {
+            menuOpen = false
+            aboutDialogOpen = true
+        }
     }
 
     if (createListDialogOpen) {
@@ -1079,13 +1091,31 @@ private fun UpdateBanner(
 }
 
 @Composable
+private fun GroceryBag(modifier: Modifier = Modifier.size(94.dp)) {
+    Image(painterResource(R.drawable.grocery_bag), contentDescription = null, modifier = modifier)
+}
+
+@Composable
+private fun MenuAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
+        .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
+            .padding(11.dp).size(22.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+        Text(label, Modifier.weight(1f).padding(horizontal = 14.dp), style = MaterialTheme.typography.titleMedium)
+        Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.outline)
+    }
+}
+
+@Composable
 private fun androidx.compose.foundation.layout.RowScope.DockAction(
-    icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit
+    @DrawableRes icon: Int, label: String, enabled: Boolean = true, onClick: () -> Unit
 ) {
-    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-        IconButton(onClick = onClick, enabled = enabled) {
-            Icon(icon, contentDescription = label)
-        }
+    Box(Modifier.weight(1f).height(48.dp).clip(CircleShape)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        Image(painterResource(icon), contentDescription = label, modifier = Modifier.size(32.dp),
+            alpha = if (enabled) 1f else 0.4f)
     }
 }
 
@@ -1095,9 +1125,19 @@ private fun ActionSheet(open: Boolean, dismiss: () -> Unit, title: String, conte
     if (!open) return
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 16.dp, bottom = 12.dp))
+            Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, bottom = 12.dp))
             content()
         }
+    }
+}
+
+@Composable
+private fun ProductHeading(title: String, count: Int, tint: Color) {
+    Row(Modifier.padding(start = 4.dp, top = 18.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(count.toString(), color = tint, style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.background(tint.copy(alpha = 0.12f), CircleShape).padding(horizontal = 9.dp, vertical = 2.dp))
     }
 }
 
@@ -1149,16 +1189,12 @@ private fun SyncConflictDialog(
 
 @Composable
 private fun EmptyStateCard(title: String, subtitle: String) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+    Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(Icons.Default.ShoppingCart, null, tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainer, CircleShape).padding(18.dp).size(32.dp))
+        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -1210,6 +1246,8 @@ private fun SyncStatusCard(
 private fun ShoppingItemRow(
     modifier: Modifier,
     item: com.shoppinglist.mobile.data.ShoppingItemDto,
+    first: Boolean,
+    last: Boolean,
     compact: Boolean,
     accent: Color,
     handle: Modifier? = null,
@@ -1227,39 +1265,44 @@ private fun ShoppingItemRow(
         }
     )
     val tint by animateColorAsState(
-        if (item.is_checked) accent else MaterialTheme.colorScheme.outline,
+        if (item.is_checked) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline,
         label = "check"
     )
-    SwipeToDismissBox(state = swipe, modifier = modifier, enableDismissFromStartToEnd = false,
+    val top = if (first) 22.dp else 0.dp
+    val bottom = if (last) 22.dp else 0.dp
+    val shape = RoundedCornerShape(top, top, bottom, bottom)
+    SwipeToDismissBox(state = swipe, modifier = modifier.clip(shape), enableDismissFromStartToEnd = false,
         backgroundContent = {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer).padding(end = 16.dp),
                 contentAlignment = Alignment.CenterEnd) {
                 Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.onErrorContainer)
             }
         }) {
-        Column(Modifier.fillMaxWidth().then(handle ?: Modifier).background(MaterialTheme.colorScheme.background)
+        Column(Modifier.fillMaxWidth().then(handle ?: Modifier).background(MaterialTheme.colorScheme.surface)
             .background(if (dragging) accent.copy(alpha = 0.16f) else Color.Transparent)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(if (compact) 40.dp else 48.dp).toggleable(value = item.is_checked, role = Role.Checkbox,
+            Row(Modifier.padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(if (compact) 48.dp else 58.dp).toggleable(value = item.is_checked, role = Role.Checkbox,
                     onValueChange = { onToggleItem(item.id, it) }).semantics { contentDescription = item.name },
                     contentAlignment = Alignment.Center) {
                     Icon(if (item.is_checked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                         null, tint = tint)
                 }
-                Row(Modifier.weight(1f).clickable { onEditItem(item) }.padding(vertical = if (compact) 6.dp else 13.dp, horizontal = 4.dp),
+                Row(Modifier.weight(1f).clickable { onEditItem(item) }.padding(vertical = if (compact) 6.dp else 13.dp, horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(item.name, modifier = Modifier.weight(1f), style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyLarge,
+                    Text(item.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                         color = if (item.is_checked) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f) else MaterialTheme.colorScheme.onSurface,
                         textDecoration = if (item.is_checked) TextDecoration.LineThrough else TextDecoration.None)
                     if (item.quantity.isNotBlank()) {
                         Text(item.quantity, modifier = Modifier.padding(start = 8.dp)
                             .widthIn(max = (LocalConfiguration.current.screenWidthDp * 0.34f).dp)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.small)
+                            .background(if (item.is_checked) MaterialTheme.colorScheme.surfaceContainer else accent.copy(alpha = 0.11f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 8.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (item.is_checked) 0.75f else 1f))
+                            style = MaterialTheme.typography.labelLarge, color = if (item.is_checked) MaterialTheme.colorScheme.onSurfaceVariant else accent)
                     }
                 }
             }
+            if (!last) HorizontalDivider(Modifier.padding(start = if (compact) 54.dp else 64.dp, end = 16.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f))
         }
     }
 }
@@ -1290,20 +1333,21 @@ private fun ItemCreateCard(
 
     val fieldColors = TextFieldDefaults.colors(
         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-        focusedContainerColor = MaterialTheme.colorScheme.surface,
-        unfocusedContainerColor = MaterialTheme.colorScheme.surface, cursorColor = accent
+        focusedContainerColor = Color.Transparent,
+        unfocusedContainerColor = Color.Transparent, cursorColor = accent
     )
     val narrow = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 360
     val clearIcon: (@Composable () -> Unit)? = if (narrow || itemName.isEmpty()) null else {
         { IconButton(onClick = onClear) { Icon(Icons.Default.Close, "Очистить поле") } }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(22.dp))
+            .padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextField(
                 itemName,
                 onItemName,
                 shape = RoundedCornerShape(16.dp), colors = fieldColors,
-                placeholder = { Text("Товар", maxLines = 1) },
+                placeholder = { Text(if (narrow) "Товар" else "Добавить товар", maxLines = 1) },
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focusRequester),
@@ -1312,13 +1356,14 @@ private fun ItemCreateCard(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { onAdd() })
             )
+            VerticalDivider(Modifier.height(24.dp), color = MaterialTheme.colorScheme.outlineVariant)
             TextField(
                 shape = RoundedCornerShape(16.dp), colors = fieldColors,
                 value = quantity,
                 onValueChange = onQuantity,
                 placeholder = { Text(if (narrow) "Кол." else "Кол-во", maxLines = 1) },
                 modifier = Modifier
-                    .weight(0.65f).semantics { contentDescription = "Количество" },
+                    .width(if (narrow) 86.dp else 98.dp).semantics { contentDescription = "Количество" },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { onAdd() })
@@ -1326,7 +1371,7 @@ private fun ItemCreateCard(
             val ink = if (accent.luminance() > 0.45f) Color(0xFF211C29) else Color.White
             FilledIconButton(onClick = onAdd, enabled = itemName.isNotBlank(), modifier = Modifier.size(48.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = accent, contentColor = ink,
-                    disabledContainerColor = accent.copy(alpha = 0.24f), disabledContentColor = accent)) {
+                    disabledContainerColor = accent.copy(alpha = 0.18f), disabledContentColor = accent)) {
                 Icon(Icons.Default.Add, contentDescription = "Добавить товар")
             }
         }
@@ -1496,7 +1541,7 @@ private class ListStyles(context: android.content.Context, private val account: 
 
 @Composable
 private fun ListBadge(style: ListStyle) {
-    Box(Modifier.padding(horizontal = 8.dp).size(40.dp).background(badgeColors[style.color], CircleShape),
+    Box(Modifier.padding(start = 4.dp, end = 12.dp).size(46.dp).background(badgeColors[style.color], MaterialTheme.shapes.large),
         contentAlignment = Alignment.Center) {
         Icon(badgeIcons[style.icon], null, tint = Color(0xFF282335))
     }
@@ -1943,7 +1988,7 @@ private fun SettingsScreen(
         Column(Modifier.statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
-                Text("Настройки", style = MaterialTheme.typography.titleLarge)
+                Text("Настройки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             }
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
                 ListSectionHeader("Плотность товаров")
