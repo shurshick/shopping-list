@@ -6,6 +6,8 @@
 
 ## Где смотреть
 
+- [1.8.0](docs/releases/v1.8.0.md)
+
 - `docs/releases/v1.7.6.md`
 - `docs/releases/v1.7.5.md`
 - `docs/releases/v1.7.4.md`

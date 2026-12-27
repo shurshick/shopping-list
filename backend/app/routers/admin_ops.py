@@ -292,8 +292,10 @@ def admin_list_details(list_id: int, current_user: User = Depends(get_current_us
     shopping_list = get_target_list(db, list_id)
     members = db.scalars(select(ListMember).where(ListMember.list_id == list_id).order_by(ListMember.id)).all()
     member_users = {member.user_id: db.get(User, member.user_id) for member in members}
+    owner = db.get(User, shopping_list.owner_id)
     return {
         "id": shopping_list.id,
+        "owner_email": owner.email if owner else None,
         "name": shopping_list.name,
         "owner_id": shopping_list.owner_id,
         "updated_at": shopping_list.updated_at,

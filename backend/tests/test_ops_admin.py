@@ -196,6 +196,16 @@ def test_restore_list_returns_it_to_sync(client):
     assert [item["name"] for item in sync["lists"]] == ["restore me"]
 
 
+def test_invalid_invitation_browser_and_api(client):
+    path = "/join/missing"
+    page = client.get(path, headers={"Accept": "text/html"})
+    assert page.status_code == 404
+    assert "Ссылка недействительна" in page.text
+    api = client.get(path, headers={"Accept": "application/json"})
+    assert api.status_code == 404
+    assert "detail" in api.json()
+
+
 def test_archived_invite_page_unavailable_until_restore(client):
     headers = auth(setup_admin(client))
     list_id = client.post("/lists", json={"name": "Saturday"}, headers=headers).json()["id"]
@@ -300,7 +310,7 @@ def test_metrics_contains_counts_and_no_email(client):
     response = client.get("/metrics")
 
     assert response.status_code == 200
-    assert response.json()["version"] == "1.6.0"
+    assert response.json()["version"] == "1.8.0"
     assert "users_total" in response.json()
     assert "metrics@example.com" not in response.text
 

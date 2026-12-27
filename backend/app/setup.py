@@ -59,26 +59,28 @@ def render_setup_page(
         <title>Настройка списка покупок</title>
         <style>
           :root {{
-            color-scheme: light;
+            color-scheme: dark;
             font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
           }}
-          body {{ margin: 0; background: #f6f7f9; color: #1f2933; }}
+          body {{ margin: 0; background: #101014; color: #f1edf5; }}
           main {{ max-width: 680px; margin: 0 auto; padding: 32px 18px; }}
           section {{
-            background: #ffffff;
-            border: 1px solid #dde3ea;
+            background: #1c1b20;
+            border: 1px solid #48454f;
             border-radius: 8px;
             padding: 24px;
           }}
           h1 {{ margin: 0 0 8px; font-size: 28px; }}
           h2 {{ margin: 22px 0 8px; font-size: 18px; }}
-          p {{ margin: 0 0 20px; color: #52616f; line-height: 1.5; }}
+          p {{ margin: 0 0 20px; color: #cac4d0; line-height: 1.5; }}
           label {{ display: block; margin: 14px 0 6px; font-weight: 650; }}
           input[type="email"], input[type="text"], input[type="password"], input[type="url"] {{
             box-sizing: border-box;
             width: 100%;
             min-height: 44px;
-            border: 1px solid #b8c4d0;
+            border: 1px solid #675f78;
+            background: #27242c;
+            color: inherit;
             border-radius: 6px;
             padding: 10px 12px;
             font: inherit;
@@ -90,8 +92,8 @@ def render_setup_page(
             min-height: 44px;
             border: 0;
             border-radius: 6px;
-            background: #2364aa;
-            color: white;
+            background: #d0bcff;
+            color: #291751;
             padding: 0 18px;
             font: inherit;
             font-weight: 700;
@@ -104,13 +106,14 @@ def render_setup_page(
             background: #e7f5ec;
             color: #14532d;
           }}
-          code {{ background: #eef2f6; padding: 2px 5px; border-radius: 4px; }}
+          code {{ background: #322f37; padding: 2px 5px; border-radius: 4px; }}
         </style>
       </head>
       <body>
         <main>
           <section>
-            <h1>Настройка списка покупок</h1>
+            <a style="color:#d0bcff" href="/admin">Список покупок · Администрирование</a>
+            <h1>Настройка сервера</h1>
             <p>Настройте сервер и учетную запись администратора.</p>
             {f'<div class="message">{escape(message)}</div>' if message else ''}
             <form method="post" action="/setup">

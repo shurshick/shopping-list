@@ -46,7 +46,7 @@ from ..setup import get_server_settings
 from ..time_utils import utc_now
 
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.8.0"
 
 router = APIRouter()
 
@@ -329,6 +329,19 @@ def render_admin_page() -> str:
             .small .value {{ font-size: 14px; }}
             .admin-table td:last-child:has(.admin-actions) {{ grid-template-columns: 1fr; }}
           }}
+          dialog {{ background:var(--surface); color:inherit; border:1px solid var(--outline); border-radius:8px; width:min(420px,90vw); padding:22px; overflow-wrap:anywhere }}
+          dialog::backdrop {{ background:#0009 }}
+          dialog .actions {{ margin-top:18px }}
+          .detail {{ overflow-wrap:anywhere; line-height:1.55 }}
+          .detail summary, #maintenance summary {{ cursor:pointer; padding:14px 0 }}
+          .detail li {{ margin:6px 0 }}
+          .filter-toggle {{ display:none }}
+          @media(max-width:760px) {{
+            .filters {{ grid-template-columns: minmax(0,1fr) auto; gap:8px }}
+            .filters>div {{ grid-column:1/-1 }}
+            .filter-toggle {{ display:block }}
+            .filters:not(.expanded)>div:has(select) {{ display:none }}
+          }}
         </style>
       </head>
       <body>
@@ -373,7 +386,7 @@ def render_admin_page() -> str:
             <div class="grid" id="status-grid"></div>
             <div class="actions">
               <button type="button" id="refresh">Обновить</button>
-              <button type="button" class="secondary" id="clear-activity">Очистить историю</button>
+
                <a class="button-link secondary" href="/docs">Открыть Swagger</a>
                <a class="button-link secondary" href="/setup">Настройки сервера</a>
             </div>
@@ -384,7 +397,23 @@ def render_admin_page() -> str:
               <p>Выберите раздел администрирования.</p>
             </div>
           </section>
+            <details id="maintenance" class="hidden"><summary>Обслуживание</summary>
+              <button type="button" class="secondary" id="clear-activity">Очистить историю всех списков</button>
+            </details>
         </main>
+        <dialog id="password-dialog" aria-labelledby="password-title">
+          <form id="password-form">
+            <h2 id="password-title">Сменить пароль</h2>
+            <p id="password-account"></p>
+            <label for="new-password">Новый пароль, минимум 8 символов</label>
+            <input id="new-password" type="password" minlength="8" required autocomplete="new-password" autofocus />
+            <label for="repeat-password">Повторите пароль</label>
+            <input id="repeat-password" type="password" required autocomplete="new-password" />
+            <p id="password-error" role="alert"></p>
+            <div class="actions"><button type="submit">Сохранить</button>
+              <button type="button" class="secondary" id="cancel-password">Отмена</button></div>
+          </form>
+        </dialog>
 
         <script>
           const tokenKey = "shoppingListAdminToken";
@@ -426,8 +455,40 @@ def render_admin_page() -> str:
           }}
 
           let viewRevision = 0;
+          const maintenance = document.querySelector("#maintenance");
+          const passwordDialog = document.querySelector("#password-dialog");
+          const passwordForm = document.querySelector("#password-form");
+          const passwordError = document.querySelector("#password-error");
+          const savedFilters = new Map();
+          document.querySelector("#cancel-password").onclick = () => passwordDialog.close();
+          passwordDialog.onclose = () => {{
+            passwordForm.reset();
+            passwordError.textContent = "";
+            document.querySelector("#password-account").textContent = "";
+          }};
+          passwordForm.onsubmit = async event => {{
+            event.preventDefault();
+            const password = document.querySelector("#new-password").value;
+            if (password !== document.querySelector("#repeat-password").value) {{
+              passwordError.textContent = "Пароли не совпадают";
+              return;
+            }}
+            const submit = passwordForm.querySelector("button[type=submit]");
+            submit.disabled = true;
+            try {{
+              await adminFetch("/admin/users/" + passwordForm.dataset.userId + "/set-password", {{
+                method:"POST", body:JSON.stringify({{password}})
+              }});
+              passwordDialog.close();
+              showMessage("Пароль обновлён.", "ok");
+            }} catch (error) {{ passwordError.textContent = error.message; }}
+            finally {{ submit.disabled = false; }}
+          }};
           function signOut(text, kind) {{
             viewRevision++;
+            maintenance.classList.add("hidden");
+            passwordDialog.close();
+            savedFilters.clear();
             localStorage.removeItem(tokenKey);
             form.reset();
             document.body.classList.remove("authenticated");
@@ -462,8 +523,48 @@ def render_admin_page() -> str:
             return response.json();
           }}
 
-          function renderJson(title, data) {{
-            opsPanel.innerHTML = `<h3>${{escapeHtml(title)}}</h3><pre>${{escapeHtml(JSON.stringify(data, null, 2))}}</pre>`;
+          function renderListDetails(data) {{
+            const owner = data.members.find(m => m.user_id === data.owner_id);
+            const items = data.items.map(item => `<li>${{item.is_checked ? "Куплено" : "Купить"}}: ${{escapeHtml(item.name)}} ${{escapeHtml(item.quantity)}}</li>`).join("");
+            opsPanel.innerHTML = `<div class="detail">
+              <button class="secondary" data-shortcut="lists">К спискам</button>
+              <h3>${{escapeHtml(data.name)}}</h3>
+              <p>${{data.archived_at ? "В архиве" : "Активен"}} · Обновлён: ${{escapeHtml(formatDate(data.updated_at))}}</p>
+              <p>Владелец: ${{escapeHtml(data.owner_email || owner?.email || "#" + data.owner_id)}}</p>
+              <p>Участники: ${{data.members.map(m => escapeHtml(m.email || "#" + m.user_id)).join(", ") || "нет"}}</p>
+              <h3>Товары · ${{data.items.length}}</h3>
+              ${{items ? "<ul>" + items + "</ul>" : "<p>Список пуст</p>"}}
+              <details><summary>Данные JSON</summary><pre>${{escapeHtml(JSON.stringify(data,null,2))}}</pre></details>
+            </div>`;
+          }}
+
+          function migrationLabel(status) {{
+            return ({{"up-to-date":"Актуальны", pending:"Примените миграции: alembic upgrade head",
+              error:"Ошибка миграций: проверьте журнал сервера"}})[status] || "Нет данных";
+          }}
+
+          function setupFilters(view, filters) {{
+            const bar = opsPanel.querySelector(".filters");
+            if (!bar) return;
+            const apply = bar.querySelector("[data-filter-action]");
+            bar.onkeydown = e => {{ if (e.key === "Enter" && e.target.tagName === "INPUT") apply.click(); }};
+            const selects = [...bar.querySelectorAll("select")];
+            const count = selects.filter(s => s.selectedIndex > 0).length;
+            const toggle = document.createElement("button");
+            toggle.className = "secondary filter-toggle";
+            toggle.textContent = "Фильтры" + (count ? " · " + count : "");
+            toggle.setAttribute("aria-expanded", "false");
+            toggle.onclick = () => toggle.setAttribute("aria-expanded", bar.classList.toggle("expanded"));
+            bar.insertBefore(toggle,apply);
+            if (count || filters.query || filters.event_type) {{
+              const reset = document.createElement("button");
+              reset.className = "secondary";
+              reset.textContent = "Сбросить";
+              reset.onclick = () => loadAdminView(view, {{}});
+              bar.append(reset);
+              const empty = opsPanel.querySelector("td[colspan]");
+              if (empty) empty.textContent = "Нет совпадений" + (filters.query ? " по запросу «" + filters.query + "»" : "");
+            }}
           }}
 
           function buildQuery(params) {{
@@ -482,6 +583,7 @@ def render_admin_page() -> str:
           function setActiveView(view) {{
             sections.classList.remove("open");
             openMenu.setAttribute("aria-expanded", "false");
+            maintenance.classList.toggle("hidden", view !== "system");
             statusSection.classList.toggle("hidden", view !== "home" || !document.body.classList.contains("authenticated"));
             document.querySelectorAll("[data-admin-view]").forEach((button) => {{
               button.setAttribute("aria-current", button.dataset.adminView === view ? "page" : "false");
@@ -520,7 +622,7 @@ def render_admin_page() -> str:
                   <button class="compact secondary" data-user-action="${{user.is_active ? "disable" : "enable"}}" data-user-id="${{user.id}}">
                     ${{user.is_active ? "Отключить" : "Включить"}}
                   </button>
-                  <button class="compact secondary" data-user-action="set-password" data-user-id="${{user.id}}">Пароль</button>
+                  <button class="compact secondary" data-user-action="set-password" data-email="${{escapeHtml(user.email)}}" data-user-id="${{user.id}}">Пароль</button>
                   </div>
                 </td>
               </tr>`).join("");
@@ -636,7 +738,7 @@ def render_admin_page() -> str:
                 ${{card("База данных", data.database === "ok" ? '<span class="badge ok">доступна</span>' : '<span class="badge error">ошибка</span>', true, true)}}
                 ${{card("Текущая миграция", migration.current || "нет данных", true)}}
                 ${{card("Последняя миграция", migration.head || "нет данных", true)}}
-                ${{card("Состояние миграций", `<span class="badge ${{migration.status === "up-to-date" ? "ok" : "warn"}}">${{escapeHtml(migration.status || "unknown")}}</span>`, true, true)}}
+                ${{card("Состояние миграций", `<span class="badge ${{migration.status === "up-to-date" ? "ok" : "warn"}}">${{escapeHtml(migrationLabel(migration.status))}}</span>`, true, true)}}
                 ${{card("Время работы", `${{data.uptime_seconds}} сек.`, true)}}
                 ${{card("Время сервера", formatDate(data.server_time), true)}}
                 ${{card("Регистрация", data.registration_enabled ? '<span class="badge ok">разрешена</span>' : '<span class="badge warn">отключена</span>', true, true)}}
@@ -689,7 +791,7 @@ def render_admin_page() -> str:
               <div class="grid">
                 ${{card("Версия сервера", data.version, true)}}
                 ${{card("База данных", data.health?.database || "нет данных", true)}}
-                ${{card("Миграции", data.migration?.status || "нет данных", true)}}
+                ${{card("Миграции", migrationLabel(data.migration?.status), true)}}
                 ${{card("Время работы", `${{data.uptime_seconds}} сек.`, true)}}
                 ${{card("Пользователи", data.counts?.users ?? 0)}}
                 ${{card("Списки", data.counts?.lists ?? 0)}}
@@ -702,8 +804,9 @@ def render_admin_page() -> str:
               <textarea class="hidden" id="diagnostics-report" readonly>${{escapeHtml(safeReport("Shopping List Admin Diagnostics", data))}}</textarea>`;
           }}
 
-          async function loadAdminView(view, filters = {{}}) {{
+          async function loadAdminView(view, filters = savedFilters.get(view) || {{}}) {{
             const revision = ++viewRevision;
+            savedFilters.set(view, filters);
             setActiveView(view);
             if (view === "home") return renderHome();
             const render = {{ users: renderUsers, lists: renderLists, invites: renderInvites,
@@ -711,7 +814,10 @@ def render_admin_page() -> str:
             opsPanel.innerHTML = "<p>Загрузка...</p>";
             try {{
               const data = await adminFetch("/admin/" + view + buildQuery(filters));
-              if (revision === viewRevision) render(data, filters);
+              if (revision === viewRevision) {{
+                render(data, filters);
+                setupFilters(view, filters);
+              }}
             }} catch (error) {{
               if (revision !== viewRevision) return;
               showMessage(error.message, "error");
@@ -729,7 +835,6 @@ def render_admin_page() -> str:
               card("Товары", data.items_count),
               card("Куплено", data.checked_items_count),
               card("Версия API", data.version, true),
-              card("База данных", data.database === "ok" ? "доступна" : data.database, true),
               card("Миграция", data.migration || "нет данных", true),
               card("Время сервера", formatDate(data.server_time), true),
               card("События истории", data.activity_events_count),
@@ -850,16 +955,14 @@ def render_admin_page() -> str:
                 await loadAdminView("users");
               }}
               if (button.dataset.userAction === "set-password") {{
-                const password = prompt("Новый пароль пользователя, минимум 8 символов");
-                if (!password) return;
-                await adminFetch(`/admin/users/${{button.dataset.userId}}/set-password`, {{
-                  method: "POST",
-                  body: JSON.stringify({{ password }}),
-                }});
-                showMessage("Пароль обновлен.", "ok");
+                passwordForm.dataset.userId = button.dataset.userId;
+                document.querySelector("#password-account").textContent = button.dataset.email;
+                passwordDialog.showModal();
               }}
               if (button.dataset.listAction === "details") {{
-                renderJson("Детали списка", await adminFetch(`/admin/lists/${{button.dataset.listId}}`));
+                const revision = ++viewRevision;
+                const detail = await adminFetch(`/admin/lists/${{button.dataset.listId}}`);
+                if (revision === viewRevision) renderListDetails(detail);
               }}
               if (button.dataset.listAction === "archive") {{
                 if (!confirm("Архивировать список? Обычные пользователи перестанут видеть его в синхронизации.")) return;
@@ -1417,13 +1520,20 @@ def accept_invite(token: str, current_user: User = Depends(get_current_user), db
 
 
 @router.get("/join/{token}", response_class=HTMLResponse)
-def join_page(token: str, db: Session = Depends(get_db)):
+def join_page(token: str, request: Request, db: Session = Depends(get_db)):
     invite = db.scalar(select(ListInvite).where(ListInvite.token == token))
-    if invite is None or invite.used_at is not None or invite.revoked_at is not None or invite_is_expired(invite):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Приглашение не найдено")
-    shopping_list = db.get(ShoppingList, invite.list_id)
-    if shopping_list is None or shopping_list.archived_at is not None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Приглашение не найдено")
+    shopping_list = db.get(ShoppingList, invite.list_id) if invite else None
+    if (not invite or invite.used_at or invite.revoked_at or invite_is_expired(invite)
+            or not shopping_list or shopping_list.archived_at):
+        if "text/html" not in request.headers.get("accept", ""):
+            raise HTTPException(status_code=404, detail="Приглашение не найдено")
+        return HTMLResponse("""<!doctype html><html lang="ru"><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Приглашение недоступно</title>
+            <main style="font:1rem system-ui;max-width:32rem;margin:10vh auto;padding:16px">
+            <h1>Ссылка недействительна</h1>
+            <p>Срок действия истёк, ссылку уже использовали или отменили.
+            Попросите владельца списка прислать новое приглашение.</p></main></html>""", status_code=404)
     app_url = f"shoppinglist://join/{escape(token)}"
     list_name = escape(shopping_list.name)
     return f"""
@@ -1451,6 +1561,8 @@ def join_page(token: str, db: Session = Depends(get_db)):
             <h1>Доступ к списку</h1>
             <p>Вам открыли доступ к списку «{list_name}».</p>
             <a href="{app_url}">Открыть в приложении</a>
+            <p>Нет приложения? Установите APK и снова откройте приглашение.</p>
+            <a rel="noreferrer" href="https://github.com/shurshick/shopping-list/releases/latest">Скачать для Android</a>
           </section>
         </main>
       </body>

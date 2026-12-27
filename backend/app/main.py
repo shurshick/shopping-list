@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
 
 from .routers.admin_ops import router as admin_ops_router
 from .routers.api import APP_VERSION, router as api_router
@@ -20,7 +21,17 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="API синхронизации списка покупок", version=APP_VERSION, lifespan=lifespan)
+app = FastAPI(title="API синхронизации списка покупок", version=APP_VERSION, lifespan=lifespan, redoc_url=None)
 app.include_router(setup_router)
 app.include_router(api_router)
 app.include_router(admin_ops_router)
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    return RedirectResponse("/admin")
+
+
+@app.get("/redoc", include_in_schema=False)
+def documentation():
+    return RedirectResponse("/docs")
