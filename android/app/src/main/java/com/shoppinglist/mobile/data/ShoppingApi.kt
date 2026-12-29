@@ -30,6 +30,9 @@ interface ShoppingApi {
     @GET("sync")
     suspend fun sync(@Header("Authorization") authorization: String): SyncResponse
 
+    @POST("sync/delta")
+    suspend fun delta(@Header("Authorization") authorization: String, @Body known: Map<Int, String>): SyncDelta
+
     @POST("lists")
     suspend fun createList(
         @Header("Authorization") authorization: String,

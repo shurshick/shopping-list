@@ -7,6 +7,30 @@ from .conftest import register_user, setup_admin
 from .test_security import auth
 
 
+def test_delta_tracks_changes_and_removed_lists(client):
+    owner = auth(setup_admin(client))
+    first, second = [client.post("/lists", json={"name": n}, headers=owner).json()["id"]
+                     for n in ("A", "B")]
+    item = client.post(f"/lists/{first}/items", json={"name": "Milk"}, headers=owner).json()
+
+    def delta(known):
+        response = client.post("/sync/delta", json=known, headers=owner)
+        assert response.status_code == 200
+        return response.json()
+
+    initial = delta({})
+    assert initial["lists"] == client.get("/sync", headers=owner).json()["lists"]
+    assert delta(initial["versions"])["lists"] == []
+    assert client.patch(f"/items/{item['id']}", json={"quantity": "2"}, headers=owner).is_success
+    changed = delta(initial["versions"])
+    assert [row["id"] for row in changed["lists"]] == [first]
+    assert changed["lists"][0]["items"][0]["quantity"] == "2"
+    assert client.delete(f"/lists/{second}", headers=owner).is_success
+    assert delta(changed["versions"]) == {
+        "order": [first], "versions": {str(first): changed["versions"][str(first)]}, "lists": []
+    }
+
+
 def test_shared_list_owner_can_sync_after_member_deletes_item(client):
     owner = auth(setup_admin(client))
     member = auth(register_user(client, "member@example.com"))

@@ -17,7 +17,6 @@ import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -194,7 +193,12 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: ShoppingViewModel by viewModels()
+    private val viewModel get() = (application as SyncApplication).shopping
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.foreground()
+    }
     private val updateRepository by lazy { UpdateRepository(applicationContext) }
     private val apkDownload by lazy { ApkUpdateDownload(applicationContext) }
     private var startupUpdate by mutableStateOf<AppUpdateInfo?>(null)

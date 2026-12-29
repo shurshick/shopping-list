@@ -1,3 +1,4 @@
+import hashlib
 import secrets
 from pathlib import Path
 from html import escape
@@ -46,7 +47,7 @@ from ..setup import get_server_settings
 from ..time_utils import utc_now
 
 
-APP_VERSION = "1.8.0"
+APP_VERSION = "2.2.0"
 
 router = APIRouter()
 
@@ -1247,6 +1248,16 @@ def sync(
     for shopping_list in lists:
         shopping_list.items = sort_items_for_display(shopping_list.items)
     return {"lists": lists}
+
+
+@router.post("/sync/delta")
+def sync_delta(known: dict[int, str], data: dict = Depends(sync)):
+    # Editing a product does not necessarily change the parent timestamp.
+    rows = SyncResponse.model_validate(data, from_attributes=True).lists
+    versions = {row.id: hashlib.blake2s(row.model_dump_json().encode(), digest_size=16).hexdigest()
+                for row in rows}
+    return {"versions": versions, "order": list(versions),
+            "lists": [row for row in rows if known.get(row.id) != versions[row.id]]}
 
 
 @router.post("/lists")

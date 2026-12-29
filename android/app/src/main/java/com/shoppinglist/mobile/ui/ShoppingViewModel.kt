@@ -240,6 +240,10 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     )
     private var pendingOperations = emptyList<PendingOperation>()
     private val syncMutex = Mutex()
+    private var batch: Job? = null
+    private var snapshot = emptyList<ShoppingListDto>()
+    private var versions = emptyMap<Int, String>()
+    private var legacyServer = false
     private var localListsRevision = 0L
     private var lastDeletedItem: DeletedItemSnapshot? = null
     private var undoDeleteJob: Job? = null
@@ -288,7 +292,6 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         val (initial, queue) = withContext(Dispatchers.IO) { loadInitialState() to loadPendingOperations() }
         pendingOperations = queue
         _state.value = initial.copy(pendingOperationCount = queue.size)
-        if (initial.token != null) sync()
     }
 
     fun setServerUrl(value: String) {
@@ -341,7 +344,64 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun sync() { requestSync() }
+    fun sync() {
+        batch?.cancel()
+        requestSync()
+    }
+
+    private val connectivity = application.getSystemService(android.net.ConnectivityManager::class.java)
+    private var lastNetwork: android.net.Network? = null
+    private val networkListener = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            viewModelScope.launch {
+                if (network != lastNetwork && (lastNetwork != null || _state.value.isOffline)) sync()
+                lastNetwork = network
+            }
+        }
+    }
+
+    init {
+        connectivity.registerDefaultNetworkCallback(networkListener)
+    }
+
+    fun foreground() {
+        viewModelScope.launch {
+            restoreSession.join()
+            if (pendingOperations.isNotEmpty() && _state.value.token != null) scheduleDelivery()
+            if (!syncMutex.isLocked) sync()
+        }
+    }
+
+    private fun scheduleDelivery() = com.shoppinglist.mobile.QueueWorker.schedule(getApplication())
+
+    suspend fun sendInBackground(): Boolean {
+        restoreSession.join()
+        return syncMutex.withLock {
+            if (pendingOperations.isEmpty() || _state.value.token == null) return@withLock false
+            syncOnce(null, null)
+            pendingOperations.isNotEmpty() && _state.value.token != null &&
+                (_state.value.isOffline || _state.value.conflicts.isEmpty())
+        }
+    }
+
+    private suspend fun fetchLists(api: com.shoppinglist.mobile.data.ShoppingApi, token: String, session: Long): List<ShoppingListDto> {
+        val auth = "Bearer $token"
+        if (!legacyServer) {
+            try {
+                val delta = api.delta(auth, versions)
+                if (session != tokenStorage.sessionVersion) return emptyList()
+                // Never use optimistic UI edits as the base for conflict detection.
+                snapshot = delta.merge(snapshot)
+                versions = delta.versions
+                return snapshot
+            } catch (e: HttpException) {
+                if (e.code() !in listOf(404, 405)) throw e
+                if (session != tokenStorage.sessionVersion) return emptyList()
+                legacyServer = true
+            }
+        }
+        return api.sync(auth).lists
+    }
 
     private fun requestSync(
         reportedError: String? = null,
@@ -368,7 +428,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             val conflicts = replayPendingOperations(api, token, session)
             if (session != tokenStorage.sessionVersion) return@runRequest
             val revision = localListsRevision
-            val response = api.sync("Bearer $token")
+            val serverLists = fetchLists(api, token, session)
             if (session != tokenStorage.sessionVersion) return@runRequest
             if (revision != localListsRevision) {
                 requestSync(reportedError, selectCreatedList)
@@ -376,7 +436,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             }
             val pendingListIds = pendingOperations.mapNotNull { it.listId }.toSet()
             val localLists = _state.value.lists.associateBy { it.id }
-            val lists = response.lists.map { serverList ->
+            val lists = serverLists.map { serverList ->
                 if (serverList.id in pendingListIds) localLists[serverList.id] ?: serverList else serverList
             }
             val nextSelected = selectCreatedList?.takeIf { id -> lists.any { it.id == id } } ?: chooseStartupListId(
@@ -385,8 +445,8 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
                 defaultListId = _state.value.defaultListId,
                 preferDefaultList = shouldPreferDefaultList
             )
-            val nextDefault = response.lists.firstOrNull { it.id == _state.value.defaultListId }?.id
-            cacheLists(lists)
+            val nextDefault = serverLists.firstOrNull { it.id == _state.value.defaultListId }?.id
+            if (lists != _state.value.lists) cacheLists(lists)
             val syncedAt = localTimestamp()
             appPreferences.lastSuccessfulSync = syncedAt
             val syncError = if (conflicts.isNotEmpty()) "Есть неподтверждённые изменения" else reportedError
@@ -558,7 +618,11 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
 
     private fun submit(operation: PendingOperation) {
         enqueue(operation)
-        sync()
+        batch?.cancel()
+        batch = viewModelScope.launch {
+            delay(600)
+            requestSync()
+        }
     }
 
     fun shareList(email: String) = viewModelScope.launch {
@@ -822,6 +886,9 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun clearCachedAccount() {
+        versions = emptyMap()
+        snapshot = emptyList()
+        legacyServer = false
         undoDeleteJob?.cancel()
         lastDeletedItem = null
         shouldPreferDefaultList = true
@@ -959,10 +1026,10 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         }
         val ready = operations.readyForReplay(lastDeletedItem?.operationId)
         if (ready.isEmpty()) return emptyList()
-        val serverItems = if (ready.none { it.baseUpdatedAt != null }) emptyMap() else api.sync("Bearer $token")
-            .lists
+        val serverItems = if (ready.none { it.baseUpdatedAt != null }) emptyMap() else fetchLists(api, token, session)
             .flatMap { it.items }
             .associateBy { it.id }
+        if (session != tokenStorage.sessionVersion) return emptyList()
         return replayQueue(
             operations = ready,
             isPending = { tokenStorage.sessionVersion == session && it in pendingOperations },
@@ -1062,6 +1129,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     private fun enqueue(operation: PendingOperation) {
         pendingOperations = pendingOperations + operation.withOperationId()
         savePendingOperations()
+        scheduleDelivery()
         _state.value = _state.value.copy(pendingOperationCount = pendingOperations.size)
     }
 

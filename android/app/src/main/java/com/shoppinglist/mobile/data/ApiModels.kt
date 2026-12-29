@@ -55,6 +55,12 @@ data class ActivityLogDto(
 )
 
 data class SyncResponse(val lists: List<ShoppingListDto>)
+data class SyncDelta(val lists: List<ShoppingListDto>, val versions: Map<Int, String>, val order: List<Int>) {
+    fun merge(previous: List<ShoppingListDto>): List<ShoppingListDto> {
+        val rows = previous.associateBy { it.id } + lists.associateBy { it.id }
+        return order.map { rows.getValue(it) }
+    }
+}
 data class ShoppingListDto(
     val id: Int,
     val name: String,

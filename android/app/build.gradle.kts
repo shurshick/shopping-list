@@ -35,8 +35,8 @@ android {
         applicationId = "com.shoppinglist.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 53
-        versionName = "2.1.0"
+        versionCode = 54
+        versionName = "2.2.0"
     }
 
     buildTypes {
@@ -70,6 +70,7 @@ kotlin {
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
+    implementation("androidx.work:work-runtime-ktx:2.9.0")
     androidTestImplementation(composeBom)
 
     implementation("androidx.activity:activity-compose:1.9.3")
