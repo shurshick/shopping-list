@@ -34,6 +34,50 @@ def postgres_sessions():
         engine.dispose()
 
 
+def test_postgres_revisions_skip_unchanged_items(postgres_sessions):
+    from importlib.util import module_from_spec, spec_from_file_location
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import event
+    from app.routers.api import sync_delta
+
+    path = Path(__file__).parents[1] / "alembic/versions/20261230_0006_sync_revision.py"
+    spec = spec_from_file_location("revision", path)
+    migration = module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with postgres_sessions() as db:
+        connection = db.connection()
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+        user = User(email="owner@example.com", password_hash="local")
+        db.add(user)
+        db.flush()
+        row = ShoppingList(name="Test", owner_id=user.id)
+        db.add(row)
+        db.flush()
+        item = ShoppingItem(list_id=row.id, name="Milk")
+        db.add_all([ListMember(list_id=row.id, user_id=user.id), item])
+        db.commit()
+        initial = sync_delta({}, user, db)
+        assert initial["lists"][0].items[0].name == "Milk"
+        queries = []
+        event.listen(db.connection(), "before_cursor_execute", lambda c, cursor, sql, *args: queries.append(sql))
+        assert not sync_delta(initial["versions"], user, db)["lists"]
+        assert not any("shopping_items" in sql for sql in queries)
+        item.quantity = "2"
+        db.flush()
+        db.rollback()
+        assert not sync_delta(initial["versions"], user, db)["lists"]
+        item.quantity = "3"
+        db.commit()
+        changed = sync_delta(initial["versions"], user, db)
+        assert changed["lists"][0].items[0].quantity == "3"
+        db.delete(item)
+        db.commit()
+        assert not sync_delta(changed["versions"], user, db)["lists"][0].items
+
+
 def test_restore_advances_ids_before_next_create(postgres_sessions, monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "SessionLocal", postgres_sessions)
     backup = tmp_path / "backup.json"

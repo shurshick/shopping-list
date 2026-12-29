@@ -30,6 +30,9 @@ import com.shoppinglist.mobile.data.repository.DiagnosticsRepository
 import com.shoppinglist.mobile.domain.model.DiagnosticsCheckResult
 import com.shoppinglist.mobile.domain.model.DiagnosticsInfo
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -364,7 +367,54 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         connectivity.registerDefaultNetworkCallback(networkListener)
     }
 
+    private var live: Job? = null
+    private var streamCall: retrofit2.Call<okhttp3.ResponseBody>? = null
+
+    fun background() {
+        live?.cancel()
+        streamCall?.cancel()
+        streamCall = null
+    }
+
     fun foreground() {
+        background()
+        live = viewModelScope.launch {
+            restoreSession.join()
+            state.map { it.token }.distinctUntilChanged().onEach { streamCall?.cancel() }.collectLatest { token ->
+                if (token == null) return@collectLatest
+                var refresh: Job? = null
+                val client = ApiClient.create(_state.value.serverUrl, tokenStorage, stream = true)
+                var retry = 2000L
+                while (isActive) {
+                    val call = client.events("Bearer $token")
+                    streamCall = call
+                    try {
+                        val response = withContext(Dispatchers.IO) { call.execute() }
+                        if (!response.isSuccessful) {
+                            response.errorBody()?.close()
+                            if (response.code() in listOf(401, 403, 404, 405)) break
+                        } else response.body()?.use { body ->
+                            val source = body.source()
+                            while (isActive) {
+                                val line = withContext(Dispatchers.IO) { source.readUtf8Line() } ?: break
+                                if (line == "data: sync") {
+                                    retry = 2000L
+                                    refresh?.cancel()
+                                    refresh = launch {
+                                        delay(400)
+                                        if (_state.value.token == token && pendingOperations.isEmpty()) requestSync()
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: java.io.IOException) {
+                        // The normal sync path handles offline state and retries.
+                    }
+                    delay(retry)
+                    retry = (retry * 2).coerceAtMost(60000L)
+                }
+            }
+        }
         viewModelScope.launch {
             restoreSession.join()
             if (pendingOperations.isNotEmpty() && _state.value.token != null) scheduleDelivery()

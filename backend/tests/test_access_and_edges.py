@@ -7,6 +7,11 @@ from .conftest import register_user, setup_admin
 from .test_security import auth
 
 
+def test_live_sync_requires_login_and_falls_back_on_sqlite(client):
+    assert client.get("/sync/events").status_code == 401
+    assert client.get("/sync/events", headers=auth(setup_admin(client))).status_code == 404
+
+
 def test_delta_tracks_changes_and_removed_lists(client):
     owner = auth(setup_admin(client))
     first, second = [client.post("/lists", json={"name": n}, headers=owner).json()["id"]

@@ -8,6 +8,7 @@ from .routers.api import APP_VERSION, router as api_router
 from .setup import router as setup_router
 from .services.diagnostics_service import record_event
 from .services.migration_service import migration_status
+from .services.live_sync import router as events_router, start_listener
 
 
 @asynccontextmanager
@@ -18,12 +19,17 @@ async def lifespan(_: FastAPI):
         record_event("migration status", details, "warning" if status["status"] != "up-to-date" else "info")
     except Exception as exc:
         record_event("migration status error", exc.__class__.__name__, "error")
-    yield
+    listener = start_listener()
+    try:
+        yield
+    finally:
+        listener.set()
 
 
 app = FastAPI(title="API синхронизации списка покупок", version=APP_VERSION, lifespan=lifespan, redoc_url=None)
 app.include_router(setup_router)
 app.include_router(api_router)
+app.include_router(events_router)
 app.include_router(admin_ops_router)
 
 

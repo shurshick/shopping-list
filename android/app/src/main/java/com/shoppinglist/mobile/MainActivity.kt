@@ -199,6 +199,11 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         viewModel.foreground()
     }
+
+    override fun onStop() {
+        viewModel.background()
+        super.onStop()
+    }
     private val updateRepository by lazy { UpdateRepository(applicationContext) }
     private val apkDownload by lazy { ApkUpdateDownload(applicationContext) }
     private var startupUpdate by mutableStateOf<AppUpdateInfo?>(null)
@@ -594,6 +599,15 @@ private fun ShoppingScreen(
     val syncWarning = state.isOffline || state.pendingOperationCount > 0
     var compact by remember { mutableStateOf(preferences.getBoolean("compact", false)) }
     var adding by rememberSaveable(listKey) { mutableStateOf(false) }
+    var shopping by rememberSaveable(listKey) { mutableStateOf(false) }
+    var importing by rememberSaveable(listKey) { mutableStateOf(false) }
+    var pasted by rememberSaveable(listKey) { mutableStateOf("") }
+    val screen = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(screen, shopping, settingsDialogOpen) {
+        val previous = screen.keepScreenOn
+        if (shopping && !settingsDialogOpen) screen.keepScreenOn = true
+        onDispose { screen.keepScreenOn = previous }
+    }
     BackHandler(enabled = adding && !settingsDialogOpen) { adding = false }
     val folded = remember(listKey) { mutableStateMapOf<String, Boolean>() }
     val navigation = rememberCoroutineScope()
@@ -725,7 +739,8 @@ private fun ShoppingScreen(
                                     onAdd = {
                                         val normalizedItemName = itemName.trim()
                                         if (normalizedItemName.isNotBlank()) {
-                                            onCreateItem(normalizedItemName, quantity.trim(), state.mergeDuplicateItems)
+                                            val (product, amount) = parseEntry(normalizedItemName, quantity)
+                                            onCreateItem(product, amount, state.mergeDuplicateItems)
                                             itemName = ""
                                             quantity = ""
                                             itemNameFocusRequester.requestFocus()
@@ -805,7 +820,7 @@ private fun ShoppingScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(selectedList?.name ?: "Покупки", maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
-                                if (total > 0) Text("Куплено $done из $total", Modifier.padding(top = 5.dp),
+                                if (shopping || total > 0) Text(if (shopping) "В магазине · осталось ${activeItems.size}" else "Куплено $done из $total", Modifier.padding(top = 5.dp),
                                     style = MaterialTheme.typography.labelLarge, color = if (dark) accent else ink)
                             }
                             Box(Modifier.width(116.dp).height(88.dp)) {
@@ -891,7 +906,10 @@ private fun ShoppingScreen(
                     }
                 }
 
-                if (purchasedItems.isNotEmpty()) {
+                if (shopping && activeItems.isEmpty() && purchasedItems.isNotEmpty()) {
+                    item { TextButton(onClick = { shopping = false; expansion = true }) { Text("Всё куплено · показать покупки") } }
+                }
+                if (!shopping && purchasedItems.isNotEmpty()) {
                     item {
                         Row(Modifier.fillMaxWidth().clickable { expansion = !expanded },
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -996,7 +1014,53 @@ private fun ShoppingScreen(
             inviteDialogOpen = true
         }
     )
+    if (importing) {
+        val entries = remember(pasted) { parseBatch(pasted) }
+        val valid = entries.size in 1..50 && entries.all { (name, amount) ->
+            name.length in 1..180 && amount.length <= 80
+        }
+        AlertDialog(
+            onDismissRequest = { importing = false },
+            title = { Text("Добавить списком") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(pasted, { pasted = it }, minLines = 3, maxLines = 6,
+                        placeholder = { Text("Молоко 2 л\nСыр 300 г\nХлеб") },
+                        label = { Text("По одному товару на строку") },
+                        shape = RoundedCornerShape(16.dp))
+                    if (entries.isNotEmpty() && !valid) {
+                        Text(if (entries.size > 50) "За раз можно добавить до 50 товаров" else "Слишком длинное название или количество",
+                            color = MaterialTheme.colorScheme.error)
+                    }
+                    if (valid) entries.forEach { (name, amount) ->
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            Text(name, Modifier.weight(1f))
+                            Text(amount, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = valid, onClick = {
+                    entries.forEach { (name, amount) -> onCreateItem(name, amount, state.mergeDuplicateItems) }
+                    pasted = ""
+                    importing = false
+                }) { Text(if (valid) "Добавить: ${entries.size}" else "Добавить") }
+            },
+            dismissButton = { TextButton(onClick = { importing = false; pasted = "" }) { Text("Отмена") } }
+        )
+    }
     ActionSheet(menuOpen, { menuOpen = false }, "Меню") {
+        if (selectedList != null) {
+            MenuAction(Icons.Default.ShoppingCart, if (shopping) "Выйти из режима магазина" else "Режим магазина") {
+                menuOpen = false
+                shopping = !shopping
+            }
+            MenuAction(Icons.Default.Add, "Добавить списком") {
+                menuOpen = false
+                importing = true
+            }
+        }
         MenuAction(Icons.Default.Storefront, "Справочник товаров") {
             menuOpen = false
             catalogDialogOpen = true

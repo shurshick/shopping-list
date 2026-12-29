@@ -25,10 +25,11 @@ object ApiClient {
     private val gson = Gson()
     private val refreshClient = OkHttpClient.Builder().followRedirects(false).build()
 
-    fun create(baseUrl: String, tokenStore: SessionTokenStore? = null): ShoppingApi {
+    fun create(baseUrl: String, tokenStore: SessionTokenStore? = null, stream: Boolean = false): ShoppingApi {
         val normalizedBaseUrl = normalizeBaseUrl(baseUrl)
         val sessionVersion = tokenStore?.sessionVersion
         val clientBuilder = OkHttpClient.Builder()
+        if (stream) clientBuilder.readTimeout(35, java.util.concurrent.TimeUnit.SECONDS)
         if (tokenStore != null) {
             clientBuilder.addInterceptor { chain ->
                 val request = chain.request()

@@ -47,7 +47,7 @@ from ..setup import get_server_settings
 from ..time_utils import utc_now
 
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 
 router = APIRouter()
 
@@ -1219,8 +1219,7 @@ def refresh_session(payload: RefreshTokenRequest, request: Request, db: Session 
     return issue_token_pair(user.id)
 
 
-@router.get("/sync", response_model=SyncResponse)
-def sync(
+def sync_user(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_client_app: str | None = Header(default=None),
@@ -1238,6 +1237,11 @@ def sync(
         x_client_platform,
         x_client_os_version,
     )
+    return current_user
+
+
+@router.get("/sync", response_model=SyncResponse)
+def sync(current_user: User = Depends(sync_user), db: Session = Depends(get_db)):
     lists = db.scalars(
         select(ShoppingList)
         .join(ListMember, ListMember.list_id == ShoppingList.id)
@@ -1251,7 +1255,22 @@ def sync(
 
 
 @router.post("/sync/delta")
-def sync_delta(known: dict[int, str], data: dict = Depends(sync)):
+def sync_delta(known: dict[int, str], current_user: User = Depends(sync_user), db: Session = Depends(get_db)):
+    if db.get_bind().dialect.name == "postgresql":
+        visible = (select(ShoppingList)
+                   .join(ListMember, ListMember.list_id == ShoppingList.id)
+                   .where(ListMember.user_id == current_user.id, ShoppingList.archived_at.is_(None))
+                   .order_by(ShoppingList.updated_at.desc(), ShoppingList.id.desc()))
+        versions = {key: f"r{rev}" for key, rev in db.execute(
+            visible.with_only_columns(ShoppingList.id, ShoppingList.sync_revision))}
+        changed = [key for key, rev in versions.items() if known.get(key) != rev]
+        rows = db.scalars(visible.where(ShoppingList.id.in_(changed)).options(
+            selectinload(ShoppingList.items))).all() if changed else []
+        for row in rows:
+            row.items = sort_items_for_display(row.items)
+        return {"versions": versions, "order": list(versions),
+                "lists": SyncResponse.model_validate({"lists": rows}, from_attributes=True).lists}
+    data = sync(current_user, db)
     # Editing a product does not necessarily change the parent timestamp.
     rows = SyncResponse.model_validate(data, from_attributes=True).lists
     versions = {row.id: hashlib.blake2s(row.model_dump_json().encode(), digest_size=16).hexdigest()

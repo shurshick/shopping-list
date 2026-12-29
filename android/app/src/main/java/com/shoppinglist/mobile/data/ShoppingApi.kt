@@ -9,6 +9,10 @@ import retrofit2.http.POST
 import retrofit2.http.Path
 
 interface ShoppingApi {
+    @retrofit2.http.Streaming
+    @GET("sync/events")
+    fun events(@Header("Authorization") authorization: String): retrofit2.Call<okhttp3.ResponseBody>
+
     @POST("auth/register")
     suspend fun register(@Body request: AuthRequest): TokenResponse
 
