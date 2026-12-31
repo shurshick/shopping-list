@@ -569,7 +569,7 @@ private fun ShoppingScreen(
     var selectListDialogOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
     var shareDialogOpen by remember { mutableStateOf(false) }
     var membersDialogOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
-    var activityDialogOpen by remember(state.widgetOpenCount) { mutableStateOf(false) }
+    var activityDialogOpen by remember(state.selectedListId, state.widgetOpenCount) { mutableStateOf(false) }
     var clearActivityDialogOpen by remember { mutableStateOf(false) }
     var renameId by remember { mutableStateOf<Int?>(null) }
     var deleteId by remember { mutableStateOf<Int?>(null) }
@@ -1129,7 +1129,7 @@ private fun ShoppingScreen(
                 frequentProducts(state.selectedActivity, selectedList.id)
             }
             when {
-                state.isLoading && products.isEmpty() -> CircularProgressIndicator()
+                state.historyLoading -> CircularProgressIndicator()
                 state.historyError != null -> TextButton(onClick = onLoadActivity) { Text("Не удалось загрузить. Повторить") }
                 products.isEmpty() -> Text("В истории этого списка пока нет покупок.", Modifier.padding(16.dp))
                 else -> products.forEach { product ->
@@ -1158,6 +1158,9 @@ private fun ShoppingScreen(
     if (activityDialogOpen) {
         ActivityDialog(
             events = state.selectedActivity,
+            loading = state.historyLoading,
+            failed = state.historyError != null,
+            onRetry = onLoadActivity,
             onDismiss = { activityDialogOpen = false }
         )
     }
@@ -2007,13 +2010,23 @@ private fun MembersDialog(members: List<com.shoppinglist.mobile.data.ListMemberD
 }
 
 @Composable
-private fun ActivityDialog(events: List<com.shoppinglist.mobile.data.ActivityLogDto>, onDismiss: () -> Unit) {
+private fun ActivityDialog(
+    events: List<com.shoppinglist.mobile.data.ActivityLogDto>,
+    loading: Boolean,
+    failed: Boolean,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("История списка") },
         text = {
-            if (events.isEmpty()) {
-                Text("История пока пуста или загружается...")
+            if (loading) {
+                CircularProgressIndicator()
+            } else if (failed) {
+                TextButton(onClick = onRetry) { Text("Не удалось загрузить. Повторить") }
+            } else if (events.isEmpty()) {
+                Text("История пока пуста.")
             } else {
                 LazyColumn(modifier = Modifier.height(360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(events) { event ->

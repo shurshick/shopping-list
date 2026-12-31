@@ -65,6 +65,7 @@ data class ShoppingUiState(
     val manualOrder: List<Int> = emptyList(),
     val widgetOpenCount: Int = 0,
     val historyError: String? = null,
+    val historyLoading: Boolean = false,
     val inviteUrl: String = "",
     val pendingInviteToken: String? = null,
     val productCatalog: List<String> = emptyList(),
@@ -244,6 +245,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     private var pendingOperations = emptyList<PendingOperation>()
     private val syncMutex = Mutex()
     private var batch: Job? = null
+    private var historyRequest: Job? = null
     private var snapshot = emptyList<ShoppingListDto>()
     private var versions = emptyMap<Int, String>()
     private var legacyServer = false
@@ -700,17 +702,22 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun loadActivity() = viewModelScope.launch {
-        val token = _state.value.token ?: return@launch
-        val listId = _state.value.selectedListId ?: return@launch
+    fun loadActivity() {
+        val token = _state.value.token ?: return
+        val listId = _state.value.selectedListId ?: return
         val session = tokenStorage.sessionVersion
-        update { copy(selectedActivity = emptyList(), historyError = null) }
-        runRequest(onFailure = { error ->
-            if (_state.value.selectedListId == listId) update { copy(historyError = userFriendlyError(error)) }
-        }) {
-            val response = api().listActivity("Bearer $token", listId)
-            if (session == tokenStorage.sessionVersion && _state.value.selectedListId == listId) {
-                update { copy(selectedActivity = response.events, isOffline = false) }
+        fun current() = session == tokenStorage.sessionVersion && _state.value.selectedListId == listId
+        historyRequest?.cancel()
+        historyRequest = viewModelScope.launch {
+            update { copy(selectedActivity = emptyList(), historyError = null, historyLoading = true) }
+            try {
+                val response = api().listActivity("Bearer $token", listId)
+                if (current()) update { copy(selectedActivity = response.events, historyLoading = false) }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (!current()) return@launch
+                update { copy(historyError = userFriendlyError(error), historyLoading = false) }
+                if (isAuthenticationFailure(error)) expireSession()
             }
         }
     }
@@ -718,9 +725,13 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     fun clearListActivity() = viewModelScope.launch {
         val token = _state.value.token ?: return@launch
         val listId = _state.value.selectedListId ?: return@launch
+        val session = tokenStorage.sessionVersion
         runRequest {
             api().clearListActivity("Bearer $token", listId)
-            _state.value = _state.value.copy(selectedActivity = emptyList(), isOffline = false, message = "История списка очищена")
+            if (session != tokenStorage.sessionVersion || _state.value.selectedListId != listId) return@runRequest
+            historyRequest?.cancel()
+            update { copy(selectedActivity = emptyList(), historyLoading = false, historyError = null,
+                isOffline = false, message = "История списка очищена") }
         }
     }
 
