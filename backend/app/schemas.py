@@ -1,6 +1,7 @@
 from datetime import datetime
 
-from pydantic import ConfigDict
+from typing import Annotated
+from pydantic import ConfigDict, StringConstraints
 from pydantic import BaseModel, EmailStr, Field
 
 
@@ -28,18 +29,22 @@ class PublicServerConfig(BaseModel):
     setup_completed: bool
 
 
+ListName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+ItemName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
+
+
 class ListCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    name: ListName
     client_operation_id: str | None = Field(default=None, max_length=64)
     temp_id: str | None = Field(default=None, max_length=64)
 
 
 class ListUpdate(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    name: ListName
 
 
 class ItemCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=180)
+    name: ItemName
     quantity: str = Field(default="", max_length=80)
     is_checked: bool = False
     client_operation_id: str | None = Field(default=None, max_length=64)
@@ -47,7 +52,7 @@ class ItemCreate(BaseModel):
 
 
 class ItemUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=180)
+    name: ItemName | None = None
     quantity: str | None = Field(default=None, max_length=80)
     is_checked: bool | None = None
 

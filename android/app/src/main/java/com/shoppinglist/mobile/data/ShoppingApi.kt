@@ -130,13 +130,15 @@ interface ShoppingApi {
         @Header("Authorization") authorization: String,
         @Header("X-Client-Operation-Id") clientOperationId: String? = null,
         @Path("itemId") itemId: Int,
-        @Body request: ItemUpdate
+        @Body request: ItemUpdate,
+        @Header("X-Base-Updated-At") baseUpdatedAt: String? = null
     ): ShoppingItemDto
 
     @DELETE("items/{itemId}")
     suspend fun deleteItem(
         @Header("Authorization") authorization: String,
         @Header("X-Client-Operation-Id") clientOperationId: String? = null,
-        @Path("itemId") itemId: Int
+        @Path("itemId") itemId: Int,
+        @Header("X-Base-Updated-At") baseUpdatedAt: String? = null
     )
 }

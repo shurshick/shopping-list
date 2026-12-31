@@ -1,7 +1,8 @@
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -14,6 +15,17 @@ from app.database import Base
 from app.models import ListMember, ShoppingItem, ShoppingList, User
 from app.routers.api import add_member_if_missing, create_item
 from app.schemas import ItemCreate
+from app.services import live_sync
+
+
+def test_listener_stops_during_connect(monkeypatch):
+    stop = Event()
+    loop = MagicMock()
+    connection = MagicMock()
+    connection.__enter__.return_value.execute.side_effect = lambda sql: stop.set()
+    monkeypatch.setattr(live_sync.psycopg, "connect", lambda *a, **kw: connection)
+    live_sync.listen(loop, stop)
+    loop.call_soon_threadsafe.assert_not_called()
 
 
 @pytest.fixture

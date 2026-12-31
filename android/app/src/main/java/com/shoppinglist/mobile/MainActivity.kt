@@ -740,6 +740,7 @@ private fun ShoppingScreen(
                                         val normalizedItemName = itemName.trim()
                                         if (normalizedItemName.isNotBlank()) {
                                             val (product, amount) = parseEntry(normalizedItemName, quantity)
+                                            if (product.inputLength() > 180 || amount.inputLength() > 80) return@ItemCreateCard
                                             onCreateItem(product, amount, state.mergeDuplicateItems)
                                             itemName = ""
                                             quantity = ""
@@ -1017,7 +1018,7 @@ private fun ShoppingScreen(
     if (importing) {
         val entries = remember(pasted) { parseBatch(pasted) }
         val valid = entries.size in 1..50 && entries.all { (name, amount) ->
-            name.length in 1..180 && amount.length <= 80
+            name.inputLength() in 1..180 && amount.inputLength() <= 80
         }
         AlertDialog(
             onDismissRequest = { importing = false },
@@ -1590,6 +1591,8 @@ private fun ItemCreateCard(
     focusRequester: FocusRequester,
     onClear: () -> Unit
 ) {
+    val (product, amount) = remember(itemName, quantity) { parseEntry(itemName, quantity) }
+    val tooLong = product.inputLength() > 180 || amount.inputLength() > 80
     val suggestions = remember(itemName, catalog) {
         val query = itemName.trim()
         if (query.length < 2) {
@@ -1640,13 +1643,16 @@ private fun ItemCreateCard(
                 keyboardActions = KeyboardActions(onDone = { onAdd() })
             )
             val ink = if (accent.luminance() > 0.45f) Color(0xFF211C29) else Color.White
-            FilledIconButton(onClick = onAdd, enabled = itemName.isNotBlank(), modifier = Modifier.size(48.dp),
+            FilledIconButton(onClick = onAdd, enabled = product.isNotBlank() && !tooLong, modifier = Modifier.size(48.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = accent, contentColor = ink,
                     disabledContainerColor = accent.copy(alpha = 0.18f), disabledContentColor = accent)) {
                 Icon(Icons.Default.Add, contentDescription = "Добавить товар")
             }
         }
-        if (suggestions.isNotEmpty()) {
+        if (tooLong) {
+            Text(if (product.inputLength() > 180) "Название: не более 180 символов" else "Количество: не более 80 символов",
+                color = MaterialTheme.colorScheme.error)
+        } else if (suggestions.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Подсказки", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1778,6 +1784,8 @@ private fun CreateListDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) 
                 name,
                 { name = it },
                 label = { Text("Название списка") },
+                isError = name.inputLength() > 120,
+                supportingText = if (name.inputLength() > 120) ({ Text("Не более 120 символов") }) else null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focusRequester),
@@ -1785,12 +1793,12 @@ private fun CreateListDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) 
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
                     val normalizedName = name.trim()
-                    if (normalizedName.isNotBlank()) onCreate(normalizedName)
+                    if (normalizedName.inputLength() in 1..120) onCreate(normalizedName)
                 })
             )
         },
         confirmButton = {
-            Button(onClick = { if (name.isNotBlank()) onCreate(name.trim()) }, enabled = name.isNotBlank()) {
+            Button(onClick = { onCreate(name.trim()) }, enabled = name.inputLength() in 1..120) {
                 Text("Создать")
             }
         },
@@ -2080,12 +2088,14 @@ private fun RenameListDialog(currentName: String, onDismiss: () -> Unit, onSave:
                 name,
                 { name = it },
                 label = { Text("Название списка") },
+                isError = name.inputLength() > 120,
+                supportingText = if (name.inputLength() > 120) ({ Text("Не более 120 символов") }) else null,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
         },
         confirmButton = {
-            Button(onClick = { if (name.isNotBlank()) onSave(name.trim()) }) {
+            Button(onClick = { onSave(name.trim()) }, enabled = name.inputLength() in 1..120) {
                 Text("Сохранить")
             }
         },
@@ -2177,6 +2187,8 @@ private fun EditItemDialog(
                     name,
                     { name = it },
                     label = { Text("Товар") },
+                    isError = name.inputLength() > 180,
+                    supportingText = if (name.inputLength() > 180) ({ Text("Не более 180 символов") }) else null,
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
@@ -2184,6 +2196,8 @@ private fun EditItemDialog(
                     nextQuantity,
                     { nextQuantity = it },
                     label = { Text("Количество") },
+                    isError = nextQuantity.inputLength() > 80,
+                    supportingText = if (nextQuantity.inputLength() > 80) ({ Text("Не более 80 символов") }) else null,
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
@@ -2199,7 +2213,8 @@ private fun EditItemDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { if (name.isNotBlank()) onSave(name.trim(), nextQuantity.trim(), section) }) {
+            Button(onClick = { onSave(name.trim(), nextQuantity.trim(), section) },
+                enabled = name.inputLength() in 1..180 && nextQuantity.inputLength() <= 80) {
                 Text("Сохранить")
             }
         },
@@ -2463,7 +2478,8 @@ private fun DiagnosticsDialog(
                         ) {
                             Text("Скопировать диагностику")
                         }
-                        OutlinedButton(onClick = { confirmClearCache = true }, modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { confirmClearCache = true }, modifier = Modifier.fillMaxWidth(),
+                            enabled = state.pendingOperationCount == 0 && !state.isLoading) {
                             Text("Очистить локальный кэш")
                         }
                     }
@@ -2482,7 +2498,7 @@ private fun DiagnosticsDialog(
             onDismissRequest = { confirmClearCache = false },
             title = { Text("Очистить локальный кэш?") },
             text = {
-                Text("Будут очищены сохранённые на телефоне списки и данные последней синхронизации. Очередь несинхронизированных действий не удаляется.")
+                Text("Приложение удалит локальные копии списков и заново загрузит их с сервера. Без связи списки временно будут недоступны.")
             },
             confirmButton = {
                 Button(

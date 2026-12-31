@@ -12,6 +12,18 @@ def test_live_sync_requires_login_and_falls_back_on_sqlite(client):
     assert client.get("/sync/events", headers=auth(setup_admin(client))).status_code == 404
 
 
+def test_names_cannot_be_blank(client):
+    owner = auth(setup_admin(client))
+    assert client.post("/lists", headers=owner, json={"name": "   "}).status_code == 422
+    key = client.post("/lists", headers=owner, json={"name": " A "}).json()["id"]
+    assert client.patch(f"/lists/{key}", headers=owner, json={"name": " "}).status_code == 422
+    url = f"/lists/{key}/items"
+    assert client.post(url, headers=owner, json={"name": "  "}).status_code == 422
+    item = client.post(url, headers=owner, json={"name": " Tea "}).json()
+    assert item["name"] == "Tea"
+    assert client.patch(f"/items/{item['id']}", headers=owner, json={"name": " "}).status_code == 422
+
+
 def test_delta_tracks_changes_and_removed_lists(client):
     owner = auth(setup_admin(client))
     first, second = [client.post("/lists", json={"name": n}, headers=owner).json()["id"]

@@ -22,6 +22,22 @@ def test_registration_forbidden_before_setup(client):
     assert response.status_code == 403
 
 
+def test_disabled_admin_cannot_change_setup(client):
+    from app.database import SessionLocal
+    from app.models import User
+
+    setup_admin(client)
+    with SessionLocal() as db:
+        db.query(User).update({User.is_active: False})
+        db.commit()
+    csrf = client.get("/setup").text.split('name="csrf_token" value="')[1].split('"')[0]
+    result = client.post("/setup", data=dict(csrf_token=csrf, admin_email="admin@example.com",
+                         admin_password="adminpass123", app_name="Changed", external_url="https://example.com"),
+                         headers={"origin": "http://testserver"})
+    assert result.status_code == 403
+    assert client.get("/server-config").json()["app_name"] != "Changed"
+
+
 def test_setup_requires_csrf_token(client):
     response = client.post(
         "/setup",
@@ -146,6 +162,21 @@ def test_legacy_access_token_without_type_remains_valid(client):
     response = client.get("/sync", headers=auth(legacy_token))
 
     assert response.status_code == 200
+
+
+def test_rate_limit_cleans_idle_keys_and_uses_resolved_client(monkeypatch):
+    from fastapi import Request
+    from app import rate_limit
+
+    rate_limit.reset_rate_limits()
+    request = Request({"type": "http", "client": ("127.0.0.1", 123),
+                       "headers": [(b"x-forwarded-for", b"192.0.2.1")]})
+    assert rate_limit._client_ip(request) == "127.0.0.1"
+    monkeypatch.setattr(rate_limit, "time", type("Time", (), {"monotonic": iter([1, 61]).__next__}))
+    rate_limit.check_rate_limit(request, "login", "one")
+    rate_limit.check_rate_limit(request, "login", "two")
+    assert len(rate_limit._attempts) == 1
+    rate_limit.reset_rate_limits()
 
 
 def test_login_rate_limit_returns_429(client):

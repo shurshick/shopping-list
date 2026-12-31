@@ -30,13 +30,20 @@ def listen(loop, stop):
             with psycopg.connect(url.render_as_string(hide_password=False),
                                  autocommit=True, connect_timeout=5) as conn:
                 conn.execute("LISTEN shopping_events")
+                if stop.is_set():
+                    return
                 loop.call_soon_threadsafe(notify, None)
                 while not stop.is_set():
                     for message in conn.notifies(timeout=1):
-                        if message.payload.isdecimal():
-                            loop.call_soon_threadsafe(notify, int(message.payload))
                         if stop.is_set():
                             return
+                        if message.payload.isdecimal():
+                            loop.call_soon_threadsafe(notify, int(message.payload))
+        except RuntimeError:
+            # Shutdown can close the loop between the stop check and dispatch.
+            if stop.is_set() and loop.is_closed():
+                return
+            raise
         except psycopg.Error:
             logging.warning("Live sync disconnected; reconnecting")
             stop.wait(5)

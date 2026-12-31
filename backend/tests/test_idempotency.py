@@ -5,6 +5,23 @@ from .conftest import setup_admin
 from .test_security import auth
 
 
+def test_stale_item_changes_are_rejected_but_lost_reply_can_replay(client):
+    headers = auth(setup_admin(client))
+    list_id = client.post("/lists", json={"name": "A"}, headers=headers).json()["id"]
+    item = client.post(f"/lists/{list_id}/items", json={"name": "Tea"}, headers=headers).json()
+    path = f"/items/{item['id']}"
+    stale = {**headers, "X-Base-Updated-At": item["updated_at"]}
+    first = {**stale, "X-Client-Operation-Id": "first"}
+    response = client.patch(path, json={"quantity": "2"}, headers=first)
+    assert response.is_success
+    assert client.patch(path, json={"quantity": "2"}, headers=first).json() == response.json()
+    assert client.patch(path, json={"name": "Coffee"}, headers=stale).status_code == 409
+    assert client.delete(path, headers=stale).status_code == 409
+    assert client.get("/sync", headers=headers).json()["lists"][0]["items"][0]["quantity"] == "2"
+    fresh = {**headers, "X-Base-Updated-At": response.json()["updated_at"]}
+    assert client.delete(path, headers=fresh).is_success
+
+
 def test_replayed_create_list_does_not_create_duplicate(client):
     token = setup_admin(client)
     payload = {"name": "weekly", "client_operation_id": "op-list-1", "temp_id": "-1"}

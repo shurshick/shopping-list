@@ -2,7 +2,7 @@ import hashlib
 import secrets
 from pathlib import Path
 from html import escape
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
@@ -47,7 +47,7 @@ from ..setup import get_server_settings
 from ..time_utils import utc_now
 
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 
 router = APIRouter()
 
@@ -704,7 +704,7 @@ def render_admin_page() -> str:
                 <td data-label="Отозвано">${{escapeHtml(formatDate(invite.revoked_at))}}</td>
                 <td data-label="Действия">
                   <div class="admin-actions">
-                    ${{invite.used_at || invite.revoked_at ? "" : `<button class="compact danger" data-invite-action="revoke" data-invite-id="${{invite.id}}">Отозвать</button>`}}
+                    ${{!invite.can_revoke ? "" : `<button class="compact danger" data-invite-action="revoke" data-invite-id="${{invite.id}}">Отозвать</button>`}}
                   </div>
                 </td>
               </tr>`).join("");
@@ -941,9 +941,18 @@ def render_admin_page() -> str:
                 return;
               }}
               if (button.dataset.copyReport === "logs" || button.dataset.copyReport === "diagnostics") {{
-                const report = document.querySelector(`#${{button.dataset.copyReport}}-report`)?.textContent || "";
-                await navigator.clipboard.writeText(report);
-                showMessage("Отчёт скопирован.", "ok");
+                const report = document.querySelector(`#${{button.dataset.copyReport}}-report`);
+                try {{
+                  await navigator.clipboard.writeText(report.value);
+                  showMessage("Отчёт скопирован.", "ok");
+                }} catch {{
+                  report.classList.remove("hidden");
+                  report.rows = 6;
+                  report.style.width = "100%";
+                  report.focus();
+                  report.select();
+                  showMessage("Браузер запретил копирование. Скопируйте выделенный текст вручную.", "error");
+                }}
                 return;
               }}
               if (button.dataset.userAction === "disable") {{
@@ -1638,10 +1647,21 @@ def create_item(
     return response
 
 
+def editable_item(db: Session, user: User, item_id: int, expected: datetime | None):
+    item = db.scalar(select(ShoppingItem).where(ShoppingItem.id == item_id).with_for_update())
+    if item is None:
+        raise HTTPException(status_code=404, detail="Товар не найден")
+    require_list_access(db, user, item.list_id)
+    if expected is not None and expected != item.updated_at:
+        raise HTTPException(status_code=409, detail="Товар изменён на другом устройстве")
+    return item
+
+
 @router.patch("/items/{item_id}")
 def update_item(
     item_id: int,
     payload: ItemUpdate,
+    x_base_updated_at: datetime | None = Header(default=None),
     x_client_operation_id: str | None = Header(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -1649,15 +1669,14 @@ def update_item(
     replayed = replay_client_operation(db, current_user, x_client_operation_id)
     if replayed is not None:
         return replayed
-    item = db.scalar(select(ShoppingItem).where(ShoppingItem.id == item_id))
-    if item is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Товар не найден")
-    require_list_access(db, current_user, item.list_id)
+    item = editable_item(db, current_user, item_id, x_base_updated_at)
     update = payload.model_dump(exclude_none=True)
     old_checked = item.is_checked
     old_name = item.name
     for key, value in update.items():
         setattr(item, key, value)
+    if db.is_modified(item):
+        item.updated_at = max(utc_now(), item.updated_at + timedelta(microseconds=1))
     if "is_checked" in update and update["is_checked"] != old_checked:
         action = "item_checked" if update["is_checked"] else "item_unchecked"
     elif "name" in update or "quantity" in update:
@@ -1684,6 +1703,7 @@ def update_item(
 @router.delete("/items/{item_id}")
 def delete_item(
     item_id: int,
+    x_base_updated_at: datetime | None = Header(default=None),
     x_client_operation_id: str | None = Header(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -1691,10 +1711,7 @@ def delete_item(
     replayed = replay_client_operation(db, current_user, x_client_operation_id)
     if replayed is not None:
         return replayed
-    item = db.scalar(select(ShoppingItem).where(ShoppingItem.id == item_id))
-    if item is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Товар не найден")
-    require_list_access(db, current_user, item.list_id)
+    item = editable_item(db, current_user, item_id, x_base_updated_at)
     write_activity(db, current_user, "item_deleted", list_id=item.list_id, item_id=item.id, item_name=item.name, details=item.quantity)
     db.delete(item)
     response = {"status": "deleted"}

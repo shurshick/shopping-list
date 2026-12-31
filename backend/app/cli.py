@@ -1,4 +1,5 @@
 import argparse
+import getpass
 import json
 from datetime import datetime
 from pathlib import Path
@@ -8,6 +9,7 @@ from sqlalchemy import cast, delete, func, select
 from sqlalchemy.dialects.postgresql import REGCLASS
 
 from .database import SessionLocal
+from .security import hash_password
 from .models import ActivityLog, ClientOperation, ListInvite, ListMember, ServerSetting, ShoppingItem, ShoppingList, User
 from .services.diagnostics_service import record_event
 from .services.migration_service import migration_status
@@ -194,6 +196,21 @@ def restore_backup(input_path: Path, force: bool = False) -> None:
         record_event("backup restored", str(input_path), "warning")
 
 
+def recover_admin(email: str) -> None:
+    # Never replace an existing password or reactivate a blocked account.
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == email.strip().lower(), User.is_admin.is_(True),
+                         User.is_active.is_(True), User.password_hash == "disabled$backup$no-auth-hash")
+                         .with_for_update())
+        if not user:
+            raise SystemExit("Нет активного администратора без пароля из резервной копии")
+        password = getpass.getpass("Новый пароль: ")
+        if not 8 <= len(password) <= 128 or password != getpass.getpass("Повторите пароль: "):
+            raise SystemExit("Пароли должны совпадать и содержать от 8 до 128 символов")
+        user.password_hash = hash_password(password)
+        db.commit()
+
+
 def print_db_status() -> None:
     print(json.dumps(migration_status(), ensure_ascii=False, indent=2))
 
@@ -211,6 +228,7 @@ def main() -> None:
     restore.add_argument("--force", action="store_true")
 
     subcommands.add_parser("db-status")
+    subcommands.add_parser("recover-admin").add_argument("email")
 
     args = parser.parse_args()
     if args.command == "backup":
@@ -219,6 +237,8 @@ def main() -> None:
         restore_backup(Path(args.input), force=args.force)
     elif args.command == "db-status":
         print_db_status()
+    elif args.command == "recover-admin":
+        recover_admin(args.email)
 
 
 if __name__ == "__main__":

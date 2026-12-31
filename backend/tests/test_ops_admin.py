@@ -6,6 +6,24 @@ from .conftest import login, register_user, setup_admin
 from .test_security import auth
 
 
+def test_recover_only_restored_admin(client, tmp_path, monkeypatch):
+    import pytest
+    from app import cli
+
+    setup_admin(client)
+    register_user(client, "member@example.com")
+    path = tmp_path / "backup.json"
+    cli.write_backup(path)
+    cli.restore_backup(path, force=True)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _: "recovered-pass")
+    with pytest.raises(SystemExit):
+        cli.recover_admin("member@example.com")
+    cli.recover_admin("admin@example.com")
+    assert login(client, "admin@example.com", "recovered-pass")
+    with pytest.raises(SystemExit):
+        cli.recover_admin("admin@example.com")
+
+
 def test_non_admin_cannot_open_admin_users(client):
     setup_admin(client)
     user_token = register_user(client, "user-admin-users@example.com")
@@ -229,6 +247,18 @@ def test_admin_can_open_admin_invites(client):
     assert response.json()["invites"][0]["list_name"] == "invite list"
 
 
+def test_used_invite_cannot_be_revoked(client):
+    admin = auth(setup_admin(client))
+    member = auth(register_user(client, "member@example.com"))
+    list_id = client.post("/lists", json={"name": "Shared"}, headers=admin).json()["id"]
+    invite = client.post(f"/lists/{list_id}/invite", headers=admin).json()
+    assert client.post(f"/invites/{invite['token']}/accept", headers=member).is_success
+    used = client.get("/admin/invites?status=used", headers=admin).json()["invites"][0]
+    assert used["can_revoke"] is False
+    assert client.post(f"/admin/invites/{used['id']}/revoke", headers=admin).status_code == 409
+    assert not client.get("/admin/invites?status=revoked", headers=admin).json()["invites"]
+
+
 def test_admin_can_revoke_invite_and_revoked_invite_cannot_be_accepted(client):
     admin_token = setup_admin(client)
     list_id = client.post("/lists", json={"name": "revoked"}, headers=auth(admin_token)).json()["id"]
@@ -310,7 +340,7 @@ def test_metrics_contains_counts_and_no_email(client):
     response = client.get("/metrics")
 
     assert response.status_code == 200
-    assert response.json()["version"] == "2.3.0"
+    assert response.json()["version"] == "2.3.1"
     assert "users_total" in response.json()
     assert "metrics@example.com" not in response.text
 

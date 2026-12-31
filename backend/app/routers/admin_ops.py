@@ -29,8 +29,10 @@ def require_admin(user: User) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Доступно только администратору")
 
 
-def active_admins_count(db: Session) -> int:
-    return db.scalar(select(func.count(User.id)).where(User.is_admin.is_(True), User.is_active.is_(True))) or 0
+def lock_active_admins(db: Session) -> list[int]:
+    # A count alone allows two concurrent requests to disable both admins.
+    return list(db.scalars(select(User.id).where(User.is_admin.is_(True), User.is_active.is_(True))
+                           .order_by(User.id).with_for_update()))
 
 
 def get_target_user(db: Session, user_id: int) -> User:
@@ -216,7 +218,10 @@ def admin_users(
 def disable_user(user_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_admin(current_user)
     user = get_target_user(db, user_id)
-    if user.is_admin and user.is_active and active_admins_count(db) <= 1:
+    admins = lock_active_admins(db) if user.is_admin else []
+    if user.is_admin and current_user.id not in admins:
+        raise HTTPException(status_code=403, detail="Недостаточно прав")
+    if user.id in admins and len(admins) <= 1:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Нельзя отключить последнего активного администратора")
     user.is_active = False
     record_event("user disabled", f"user_id={user.id}", "warning")
@@ -372,6 +377,8 @@ def admin_invites(
                 "expires_at": invite.expires_at,
                 "used_at": invite.used_at,
                 "revoked_at": invite.revoked_at,
+                "can_revoke": invite.used_at is None and invite.revoked_at is None and
+                              (invite.expires_at is None or invite.expires_at >= now),
                 "token_preview": token_preview(invite.token),
             }
         )
@@ -381,11 +388,14 @@ def admin_invites(
 @router.post("/admin/invites/{invite_id}/revoke")
 def revoke_invite(invite_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_admin(current_user)
-    invite = db.get(ListInvite, invite_id)
+    invite = db.get(ListInvite, invite_id, with_for_update=True)
     if invite is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Приглашение не найдено")
     if invite.revoked_at is None:
-        invite.revoked_at = utc_now()
-    record_event("invite revoked", f"invite_id={invite.id}", "warning")
-    db.commit()
+        now = utc_now()
+        if invite.used_at is not None or (invite.expires_at is not None and invite.expires_at < now):
+            raise HTTPException(status_code=409, detail="Приглашение уже использовано или истекло")
+        invite.revoked_at = now
+        db.commit()
+        record_event("invite revoked", f"invite_id={invite.id}", "warning")
     return {"status": "ok", "invite_id": invite.id, "revoked_at": invite.revoked_at}

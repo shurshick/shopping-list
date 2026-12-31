@@ -589,11 +589,17 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun clearLocalCacheFromDiagnostics() {
+        if (pendingOperations.isNotEmpty() || syncMutex.isLocked) return
+        val selected = _state.value.selectedListId
+        val primary = _state.value.defaultListId
         appPreferences.clearCachedSession()
+        saveSelectedListId(selected)
+        saveDefaultListId(primary)
+        snapshot = emptyList()
+        versions = emptyMap()
         update {
             copy(
                 lists = emptyList(),
-                selectedListId = null,
                 lastSuccessfulSync = null,
                 lastSyncAttemptAt = null,
                 lastSyncError = null,
@@ -601,6 +607,7 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
                 message = "Локальный кэш очищен"
             )
         }
+        sync()
     }
 
     fun createList(name: String) = viewModelScope.launch {
@@ -1090,8 +1097,9 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
                     clientOperationId = operation.operationId(),
                     itemName = operation.name ?: serverItems[operation.itemId]?.name ?: "Список покупок",
                     localDescription = describeLocalChange(operation),
-                    serverDescription = userFriendlyError(error),
-                    canSendLocal = false
+                    serverDescription = if (error is HttpException && error.code() == 409)
+                        "Товар изменён на другом устройстве" else userFriendlyError(error),
+                    canSendLocal = error is HttpException && error.code() == 409 && operation.baseUpdatedAt != null
                 )
             },
             acknowledge = { operation ->
@@ -1143,13 +1151,14 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
                     authorization = "Bearer $token",
                     clientOperationId = operation.operationId(),
                     itemId = itemId,
-                    request = ItemUpdate(name = operation.name, quantity = operation.quantity, is_checked = operation.isChecked)
+                    request = ItemUpdate(name = operation.name, quantity = operation.quantity, is_checked = operation.isChecked),
+                    baseUpdatedAt = operation.baseUpdatedAt
                 )
                 if (session == tokenStorage.sessionVersion) acknowledgeItem(operation, updated)
             }
             "delete_item" -> {
                 val itemId = requireNotNull(operation.itemId)
-                api.deleteItem("Bearer $token", operation.operationId(), itemId)
+                api.deleteItem("Bearer $token", operation.operationId(), itemId, operation.baseUpdatedAt)
             }
             "clear_list" -> {
                 val listId = requireNotNull(operation.listId)

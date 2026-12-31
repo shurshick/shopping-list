@@ -1,8 +1,10 @@
 import logging
 from html import escape
+from urllib.parse import urlsplit
+from pydantic import EmailStr, TypeAdapter, ValidationError
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .csrf import create_csrf_token, require_csrf_token, require_same_origin
@@ -30,7 +32,7 @@ def has_admin_user(db: Session) -> bool:
 
 
 def verify_admin(db: Session, email: str, password: str) -> User | None:
-    user = db.scalar(select(User).where(User.email == email.lower(), User.is_admin.is_(True)))
+    user = db.scalar(select(User).where(User.email == email.lower(), User.is_admin.is_(True), User.is_active.is_(True)))
     if user is None or not verify_password(password, user.password_hash):
         return None
     return user
@@ -175,10 +177,21 @@ def save_setup(
     require_same_origin(request)
     require_csrf_token(csrf_token)
     check_rate_limit(request, "setup", admin_email, limit=8, window_seconds=60)
+    if db.get_bind().dialect.name == "postgresql":
+        # Serialize first setup even when the settings row does not exist yet.
+        db.execute(select(func.pg_advisory_xact_lock(230001)))
     needs_admin_creation = not has_admin_user(db)
     email = admin_email.strip().lower()
     server_settings = get_server_settings(db)
 
+    try:
+        email = TypeAdapter(EmailStr).validate_python(email).lower()
+    except ValidationError:
+        return HTMLResponse(render_setup_page(server_settings, needs_admin_creation,
+                                               "Проверьте email администратора"), status_code=400)
+    if len(admin_password) > 128 or not 1 <= len(app_name.strip()) <= 80:
+        return HTMLResponse(render_setup_page(server_settings, needs_admin_creation,
+                                               "Проверьте длину пароля и название"), status_code=400)
     if len(admin_password) < 8:
         return HTMLResponse(
             render_setup_page(server_settings, needs_admin_creation, "Пароль администратора слишком короткий"),
@@ -212,9 +225,16 @@ def save_setup(
         )
 
     normalized_url = external_url.strip().rstrip("/")
-    if not normalized_url.startswith("https://"):
+    try:
+        url = urlsplit(normalized_url)
+        valid_url = (url.scheme == "https" and url.hostname and url.username is None
+                     and url.port != 0 and not url.query and not url.fragment and len(normalized_url) <= 255
+                     and not any(c.isspace() or c == "\\" for c in normalized_url))
+    except ValueError:
+        valid_url = False
+    if not valid_url:
         return HTMLResponse(
-            render_setup_page(server_settings, needs_admin_creation, "Внешний адрес должен начинаться с https://"),
+            render_setup_page(server_settings, needs_admin_creation, "Укажите корректный адрес https:// без логина и параметров"),
             status_code=400,
         )
 
